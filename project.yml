@@ -1,0 +1,78 @@
+# XcodeGen spec. CI generates the Xcode project on a GitHub macOS runner (.github/workflows/ios.yml).
+name: Forma
+options:
+  bundleIdPrefix: com.doc3321
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: "$(FORMA_TEAM_ID)"
+    FORMA_HOST: ""
+    CODE_SIGN_STYLE: Automatic
+    TARGETED_DEVICE_FAMILY: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    SWIFT_STRICT_CONCURRENCY: minimal
+targets:
+  Forma:
+    type: application
+    platform: iOS
+    sources: [Forma]
+    info:
+      path: Forma/Info.plist
+      properties:
+        CFBundleDisplayName: FORMA
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIRequiresFullScreen: true
+        UIBackgroundModes: [location, audio, remote-notification]
+        CFBundleURLTypes:
+          - CFBundleURLName: com.doc3321.forma
+            CFBundleURLSchemes: [forma]
+        NSCameraUsageDescription: FORMA scans food barcodes and takes progress photos.
+        NSPhotoLibraryUsageDescription: FORMA lets you pick progress photos and share cards.
+        NSPhotoLibraryAddUsageDescription: FORMA saves share cards to your photos.
+        NSLocationWhenInUseUsageDescription: FORMA records your runs and rides with GPS.
+        NSLocationAlwaysAndWhenInUseUsageDescription: FORMA keeps recording your run or ride with the screen locked.
+        NSMotionUsageDescription: FORMA uses motion data for cadence and steps during runs.
+        NSHealthShareUsageDescription: FORMA reads your steps, workouts and body weight from Health so you don't log them twice.
+        NSHealthUpdateUsageDescription: FORMA saves your workouts, runs and body weight to Health.
+        NSMicrophoneUsageDescription: FORMA uses the microphone for voice logging.
+        ITSAppUsesNonExemptEncryption: false
+        NSSupportsLiveActivities: true
+        FormaBaseURL: https://$(FORMA_HOST)
+    entitlements:
+      path: Forma/Forma.entitlements
+      properties:
+        aps-environment: production
+        com.apple.developer.healthkit: true
+        com.apple.developer.healthkit.access: []
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.doc3321.forma
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  FormaUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [FormaUITests]
+    dependencies:
+      - target: Forma
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.doc3321.forma.uitests
+        TEST_TARGET_NAME: Forma
+schemes:
+  Forma:
+    build:
+      targets:
+        Forma: all
+        FormaUITests: [test]
+    test:
+      targets: [FormaUITests]
+    archive:
+      config: Release

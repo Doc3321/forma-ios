@@ -1,0 +1,729 @@
+import AudioToolbox
+import Foundation
+import HealthKit
+import Observation
+import UserNotifications
+
+// MARK: - Outbox
+
+/// One logger mutation waiting to reach the server. Every workout mutation the API exposes is idempotent
+/// (client-generated ids, PUT upserts), so the queue replays requests in order after reconnecting.
+struct TrainQueuedRequest: Codable, Sendable, Identifiable {
+    let id: String
+    let method: String
+    let path: String
+    var body: Data?
+    /// Coalescing key: while a request with the same key waits, a newer edit just replaces its body.
+    let key: String?
+    let workoutId: String?
+}
+
+/// Ordered, persistent queue for the live workout. Requests reach the server one at a time in the order they
+/// were made (typing "100" must never let a stale "10" win), survive app restarts, and retry while offline.
+@MainActor @Observable
+final class TrainOutbox {
+    static let shared = TrainOutbox()
+
+    private(set) var items: [TrainQueuedRequest] = []
+    private(set) var offline = false
+    private var inFlight: String?
+    private var flushing = false
+    private var retryTask: Task<Void, Never>?
+
+    private static var fileURL: URL? {
+        guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("forma-train-outbox.json")
+    }
+
+    init() {
+        if let url = Self.fileURL, let data = try? Data(contentsOf: url),
+           let saved = try? JSONDecoder().decode([TrainQueuedRequest].self, from: data) {
+            items = saved
+        }
+        if !items.isEmpty { kick() }
+    }
+
+    func hasPending(for workoutId: String) -> Bool { items.contains { $0.workoutId == workoutId } }
+
+    func isDiscarding(_ workoutId: String) -> Bool {
+        items.contains { $0.method == "DELETE" && $0.path == "/api/workouts/\(workoutId)" }
+    }
+
+    func enqueue(_ method: String, _ path: String, _ body: (any Encodable)? = nil, key: String? = nil, workoutId: String?) {
+        let data: Data? = body.flatMap { try? API.encoder.encode(AnyEncodable($0)) }
+        if let key, let i = items.firstIndex(where: { $0.key == key && $0.id != inFlight }) {
+            items[i].body = data
+        } else {
+            items.append(TrainQueuedRequest(id: clientId(), method: method, path: path, body: data, key: key, workoutId: workoutId))
+        }
+        persist()
+        kick()
+    }
+
+    /// Drops a waiting request (e.g. a set's pending upsert when the set is deleted).
+    func drop(key: String) {
+        items.removeAll { $0.key == key && $0.id != inFlight }
+        persist()
+    }
+
+    /// Drops everything waiting for a workout (it is being discarded).
+    func purge(workoutId: String) {
+        items.removeAll { $0.workoutId == workoutId && $0.id != inFlight }
+        persist()
+    }
+
+    func kick() {
+        guard !flushing, !items.isEmpty else { return }
+        flushing = true
+        Task { await self.flush() }
+    }
+
+    /// Sends everything it can; returns how many requests are still waiting (0 = all on the server).
+    func drain() async -> Int {
+        var waited = 0
+        while flushing && waited < 300 {
+            try? await Task.sleep(for: .milliseconds(100))
+            waited += 1
+        }
+        if !items.isEmpty && !flushing {
+            flushing = true
+            await flush()
+        }
+        return items.count
+    }
+
+    private func flush() async {
+        defer { flushing = false; inFlight = nil }
+        while let item = items.first {
+            inFlight = item.id
+            var request = API.shared.request(item.method, item.path)
+            if let body = item.body {
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.httpBody = body
+            }
+            do {
+                try await API.shared.send(request)
+                offline = false
+                remove(item.id)
+            } catch let e as APIError {
+                if e.status == 401 || e.status == 0 || e.status == 408 || e.status == 429 || e.status >= 500 {
+                    offline = e.status != 401
+                    scheduleRetry()
+                    return
+                }
+                // A permanent rejection (validation, not found) must not block the rest of the session.
+                remove(item.id)
+            } catch {
+                offline = true
+                scheduleRetry()
+                return
+            }
+        }
+    }
+
+    private func remove(_ id: String) {
+        items.removeAll { $0.id == id }
+        persist()
+    }
+
+    private func scheduleRetry() {
+        retryTask?.cancel()
+        retryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            if Task.isCancelled { return }
+            self?.kick()
+        }
+    }
+
+    private func persist() {
+        guard let url = Self.fileURL else { return }
+        if items.isEmpty { try? FileManager.default.removeItem(at: url); return }
+        if let data = try? JSONEncoder().encode(items) { try? data.write(to: url, options: .atomic) }
+    }
+}
+
+// MARK: - Request bodies
+
+private struct TrainUpsertSetBody: Encodable {
+    let workoutExerciseId: String
+    let setNumber: Int
+    let type: String
+    let reps: Int
+    let weightKg: Double
+    let durationSeconds: Int?
+    let rpe: Double?
+    let rir: Int?
+    let isCompleted: Bool
+}
+
+private struct TrainAddEntryBody: Encodable {
+    let id: String
+    let exerciseId: String
+    let position: Int
+    let supersetGroup: String?
+    let restSeconds: Int?
+}
+
+private struct TrainUpdateEntryBody: Encodable {
+    let exerciseId: String
+    let position: Int
+    let supersetGroup: String?
+    let restSeconds: Int?
+    let notes: String?
+}
+
+private struct TrainRenameBody: Encodable {
+    let name: String
+    let notes: String?
+}
+
+private struct TrainCompleteBody: Encodable {
+    let notes: String?
+}
+
+enum TrainFinishOutcome {
+    case done(workoutId: String, prs: [TrainNewPr])
+    case offline
+    case failed(String)
+}
+
+// MARK: - Active session
+
+/// The live workout. The local copy is the source of truth while logging: every change is applied here first,
+/// mirrored to a draft file (so a crash, kill or dead zone loses nothing) and queued for the server.
+@MainActor @Observable
+final class TrainActiveSession {
+    static let shared = TrainActiveSession()
+    static let defaultRest = 120
+
+    private(set) var workout: TrainWorkout?
+    /// Set when a workout is finished, so the logger can turn into its recap without a flash of "no workout".
+    var justFinished: TrainFinished?
+    private(set) var contexts: [String: TrainEntryContext] = [:]
+    private(set) var contextLoaded = false
+    private(set) var previous: [String: TrainPreviousSession] = [:]
+    private(set) var prefs: TrainPreferences?
+    private var contextSignature = ""
+
+    // Rest timer
+    private(set) var restEndsAt: Date?
+    private(set) var restTotal = 0
+    private(set) var restLabel: String?
+    private var restTask: Task<Void, Never>?
+    var restSound: Bool {
+        get { UserDefaults.standard.object(forKey: "train.restSound") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "train.restSound") }
+    }
+
+    let outbox = TrainOutbox.shared
+
+    private static var draftURL: URL? {
+        guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("forma-train-active.json")
+    }
+
+    init() {
+        if let url = Self.draftURL, let data = try? Data(contentsOf: url),
+           let draft = try? JSONDecoder().decode(TrainWorkout.self, from: data) {
+            workout = draft
+        }
+    }
+
+    // MARK: Loading
+
+    /// Reconciles with the server's active workout. Offline, the local draft stays.
+    func refreshActive() async {
+        do {
+            let server = try await API.shared.get("/api/workouts/active", as: TrainWorkout?.self)
+            if let server {
+                if outbox.isDiscarding(server.id) { return }
+                if workout?.id != server.id { adopt(server) }
+            } else if let local = workout, !Config.demo {
+                // Finished or discarded elsewhere (another device or the web app).
+                outbox.purge(workoutId: local.id)
+                clearLocal()
+            }
+        } catch {
+            // Offline or server down: keep the draft.
+        }
+    }
+
+    func adopt(_ w: TrainWorkout) {
+        workout = w
+        justFinished = nil
+        contexts = [:]
+        contextLoaded = false
+        contextSignature = ""
+        saveDraft()
+    }
+
+    var exerciseSignature: String {
+        (workout?.exercises ?? []).map { "\($0.id):\($0.exerciseId)" }.joined(separator: ",")
+    }
+
+    /// Preferences, "last time" per exercise and the slot context (suggestions). Re-run when exercises change.
+    func loadSupport() async {
+        guard let w = workout else { return }
+        if prefs == nil { prefs = try? await API.shared.get("/api/users/me/training-preferences", as: TrainPreferences.self) }
+        let signature = exerciseSignature
+        guard signature != contextSignature else { return }
+        let ids = Array(Set(w.exercises.map(\.exerciseId))).sorted()
+        if !ids.isEmpty,
+           let prev = try? await API.shared.get("/api/exercises/previous?ids=\(ids.joined(separator: ","))", as: [String: TrainPreviousSession].self) {
+            previous.merge(prev) { _, new in new }
+        }
+        guard !w.exercises.isEmpty else { contextSignature = signature; return }
+        if let list = try? await API.shared.get("/api/workouts/\(w.id)/context", as: [TrainEntryContext].self) {
+            contexts = Dictionary(list.map { ($0.entryId, $0) }, uniquingKeysWith: { a, _ in a })
+            contextLoaded = true
+            // Entries still waiting in the queue aren't on the server yet: ask again once they are.
+            if !outbox.hasPending(for: w.id) { contextSignature = signature }
+        }
+    }
+
+    // MARK: Derived
+
+    struct Totals { var done = 0; var total = 0; var volume = 0.0 }
+
+    /// Counts work the way the API does: completed, non-warm-up sets.
+    var totals: Totals {
+        var t = Totals()
+        for entry in workout?.exercises ?? [] {
+            for set in entry.sets {
+                t.total += 1
+                guard set.isCompleted else { continue }
+                t.done += 1
+                if set.type != "Warmup" { t.volume += set.weightKg * Double(set.reps) }
+            }
+        }
+        return t
+    }
+
+    /// "Last time" for an exercise: its last session in this routine slot; an exercise added ad hoc uses its
+    /// last session anywhere.
+    func previousSets(for entry: TrainWorkoutExercise) -> [TrainWorkoutSet] {
+        if let ctx = contexts[entry.id] { return ctx.last?.sets ?? [] }
+        if entry.slotKey != nil && contextLoaded { return [] }
+        return previous[entry.exerciseId]?.sets ?? []
+    }
+
+    func context(for entry: TrainWorkoutExercise) -> TrainEntryContext? { contexts[entry.id] }
+
+    func entry(_ id: String) -> TrainWorkoutExercise? { workout?.exercises.first { $0.id == id } }
+
+    var shouldAskReadiness: Bool {
+        guard let w = workout, prefs?.askReadiness == true, w.readiness == nil, totals.done == 0 else { return false }
+        return !UserDefaults.standard.bool(forKey: "train.readinessSkip.\(w.id)")
+    }
+
+    // MARK: Draft
+
+    private func commit(_ w: TrainWorkout) {
+        workout = w
+        saveDraft()
+    }
+
+    private func saveDraft() {
+        guard let url = Self.draftURL else { return }
+        guard let w = workout else { try? FileManager.default.removeItem(at: url); return }
+        if let data = try? JSONEncoder().encode(w) { try? data.write(to: url, options: .atomic) }
+    }
+
+    private func clearLocal() {
+        workout = nil
+        contexts = [:]
+        contextLoaded = false
+        contextSignature = ""
+        stopRest()
+        saveDraft()
+    }
+
+    // MARK: Sync helpers
+
+    private func syncSet(_ set: TrainWorkoutSet, entryId: String) {
+        guard let wid = workout?.id else { return }
+        let body = TrainUpsertSetBody(workoutExerciseId: entryId, setNumber: set.setNumber, type: set.type, reps: set.reps,
+                                      weightKg: set.weightKg, durationSeconds: set.durationSeconds, rpe: set.rpe, rir: set.rir,
+                                      isCompleted: set.isCompleted)
+        outbox.enqueue("PUT", "/api/workouts/\(wid)/sets/\(set.id)", body, key: "set:\(set.id)", workoutId: wid)
+    }
+
+    private func syncEntry(_ e: TrainWorkoutExercise) {
+        guard let wid = workout?.id else { return }
+        let body = TrainUpdateEntryBody(exerciseId: e.exerciseId, position: e.position, supersetGroup: e.supersetGroup,
+                                        restSeconds: e.restSeconds, notes: e.notes)
+        outbox.enqueue("PUT", "/api/workouts/\(wid)/exercises/\(e.id)", body, key: "entry:\(e.id)", workoutId: wid)
+    }
+
+    private func deleteSetRemote(_ setId: String) {
+        guard let wid = workout?.id else { return }
+        outbox.drop(key: "set:\(setId)")
+        outbox.enqueue("DELETE", "/api/workouts/\(wid)/sets/\(setId)", nil, workoutId: wid)
+    }
+
+    // MARK: Sets
+
+    func patchSet(entryId: String, setId: String, _ change: (inout TrainWorkoutSet) -> Void) {
+        guard var w = workout, let ei = w.exercises.firstIndex(where: { $0.id == entryId }),
+              let si = w.exercises[ei].sets.firstIndex(where: { $0.id == setId }) else { return }
+        change(&w.exercises[ei].sets[si])
+        let set = w.exercises[ei].sets[si]
+        commit(w)
+        syncSet(set, entryId: entryId)
+    }
+
+    /// Renumbers sets 1..n and syncs those whose number changed (plus any listed).
+    private func setSets(entryId: String, _ sets: [TrainWorkoutSet], alwaysSync: Set<String> = []) {
+        guard var w = workout, let ei = w.exercises.firstIndex(where: { $0.id == entryId }) else { return }
+        let before = Dictionary(w.exercises[ei].sets.map { ($0.id, $0.setNumber) }, uniquingKeysWith: { a, _ in a })
+        var numbered = sets
+        for i in numbered.indices { numbered[i].setNumber = i + 1 }
+        w.exercises[ei].sets = numbered
+        commit(w)
+        for s in numbered where before[s.id] != s.setNumber || alwaysSync.contains(s.id) { syncSet(s, entryId: entryId) }
+    }
+
+    /// Ticks or unticks a set. Empty cells take last time's numbers (or the routine's target). false = nothing to log.
+    @discardableResult
+    func toggleSet(entryId: String, setId: String) -> Bool {
+        guard let entry = entry(entryId), let index = entry.sets.firstIndex(where: { $0.id == setId }) else { return false }
+        let set = entry.sets[index]
+        if set.isCompleted {
+            patchSet(entryId: entryId, setId: setId) { $0.isCompleted = false; $0.completedAt = nil }
+            TrainHaptics.tap()
+            return true
+        }
+        let prevSets = previousSets(for: entry)
+        let prev = index < prevSets.count ? prevSets[index] : nil
+        let weight = Self.firstPositive(set.weightKg, prev?.weightKg, entry.targetWeightKg)
+        let reps = Int(Self.firstPositive(Double(set.reps), prev.map { Double($0.reps) }, entry.targetRepsMin.map { Double($0) }))
+        let durationValue = Self.firstPositive(set.durationSeconds.map { Double($0) }, prev?.durationSeconds.map { Double($0) },
+                                               entry.targetDurationSeconds.map { Double($0) })
+        let duration: Int? = durationValue > 0 ? Int(durationValue) : nil
+        let valid = entry.trackingKind == "Duration" ? (duration ?? 0) > 0 : reps > 0
+        guard valid else { TrainHaptics.error(); return false }
+        patchSet(entryId: entryId, setId: setId) {
+            $0.weightKg = weight
+            $0.reps = reps
+            $0.durationSeconds = duration
+            $0.isCompleted = true
+            $0.completedAt = TrainDates.iso(Date())
+        }
+        TrainHaptics.success()
+        startRestAfter(entryId: entryId, setId: setId)
+        return true
+    }
+
+    private static func firstPositive(_ values: Double?...) -> Double {
+        for v in values { if let v, v > 0 { return v } }
+        return 0
+    }
+
+    func copyPrevious(entryId: String, setId: String) {
+        guard let entry = entry(entryId), let index = entry.sets.firstIndex(where: { $0.id == setId }) else { return }
+        let prevSets = previousSets(for: entry)
+        guard index < prevSets.count else { return }
+        let prev = prevSets[index]
+        patchSet(entryId: entryId, setId: setId) {
+            $0.weightKg = prev.weightKg
+            $0.reps = prev.reps
+            $0.durationSeconds = prev.durationSeconds
+        }
+        TrainHaptics.tick()
+    }
+
+    func addSet(entryId: String) {
+        guard var w = workout, let ei = w.exercises.firstIndex(where: { $0.id == entryId }) else { return }
+        let set = TrainWorkoutSet.blank(w.exercises[ei].sets.count + 1, like: w.exercises[ei].sets.last)
+        w.exercises[ei].sets.append(set)
+        commit(w)
+        syncSet(set, entryId: entryId)
+        TrainHaptics.tap()
+    }
+
+    func removeSet(entryId: String, setId: String) {
+        guard let entry = entry(entryId) else { return }
+        deleteSetRemote(setId)
+        setSets(entryId: entryId, entry.sets.filter { $0.id != setId })
+        TrainHaptics.warning()
+    }
+
+    /// Replaces unticked warm-ups with a generated ramp (weights in kg), placed before the work sets.
+    func addWarmups(entryId: String, steps: [(kg: Double, reps: Int)]) {
+        guard let entry = entry(entryId) else { return }
+        let warmups = steps.map { step -> TrainWorkoutSet in
+            var s = TrainWorkoutSet.blank(0)
+            s.type = "Warmup"
+            s.weightKg = (step.kg * 1000).rounded() / 1000
+            s.reps = step.reps
+            return s
+        }
+        let kept = entry.sets.filter { !($0.type == "Warmup" && !$0.isCompleted) }
+        for s in entry.sets where !kept.contains(where: { $0.id == s.id }) { deleteSetRemote(s.id) }
+        setSets(entryId: entryId, warmups + kept, alwaysSync: Set(warmups.map(\.id)))
+    }
+
+    func applySuggestion(entryId: String, weightKg: Double, reps: Int) {
+        for set in entry(entryId)?.sets ?? [] where !set.isCompleted && set.type == "Working" {
+            patchSet(entryId: entryId, setId: set.id) { $0.weightKg = weightKg; $0.reps = reps }
+        }
+        TrainHaptics.success()
+    }
+
+    // MARK: Exercises
+
+    func addExercises(_ exercises: [TrainExercise]) {
+        guard var w = workout else { return }
+        let start = w.exercises.count
+        let entries = exercises.enumerated().map { i, ex in
+            TrainWorkoutExercise(id: clientId(), exerciseId: ex.id, exerciseName: ex.name, muscleGroup: ex.muscleGroup,
+                                 equipment: ex.equipment, position: start + i, supersetGroup: nil, restSeconds: Self.defaultRest,
+                                 notes: nil, sets: (1...3).map { TrainWorkoutSet.blank($0) }, tracking: ex.trackingKind,
+                                 targetRepsMin: nil, targetRepsMax: nil, targetWeightKg: nil, targetDurationSeconds: nil, slotKey: nil)
+        }
+        w.exercises.append(contentsOf: entries)
+        commit(w)
+        for e in entries {
+            outbox.enqueue("POST", "/api/workouts/\(w.id)/exercises",
+                           TrainAddEntryBody(id: e.id, exerciseId: e.exerciseId, position: e.position, supersetGroup: nil, restSeconds: e.restSeconds),
+                           workoutId: w.id)
+            for s in e.sets { syncSet(s, entryId: e.id) }
+        }
+        TrainHaptics.thud()
+    }
+
+    func replaceExercise(entryId: String, with ex: TrainExercise) {
+        guard var w = workout, let ei = w.exercises.firstIndex(where: { $0.id == entryId }) else { return }
+        w.exercises[ei].exerciseId = ex.id
+        w.exercises[ei].exerciseName = ex.name
+        w.exercises[ei].muscleGroup = ex.muscleGroup
+        w.exercises[ei].equipment = ex.equipment
+        w.exercises[ei].tracking = ex.trackingKind
+        for si in w.exercises[ei].sets.indices {
+            w.exercises[ei].sets[si].type = "Working"
+            w.exercises[ei].sets[si].weightKg = 0
+            w.exercises[ei].sets[si].reps = 0
+            w.exercises[ei].sets[si].durationSeconds = nil
+            w.exercises[ei].sets[si].rpe = nil
+            w.exercises[ei].sets[si].isCompleted = false
+            w.exercises[ei].sets[si].completedAt = nil
+        }
+        let updated = w.exercises[ei]
+        commit(w)
+        syncEntry(updated)
+        for s in updated.sets { syncSet(s, entryId: entryId) }
+    }
+
+    func moveExercise(entryId: String, by delta: Int) {
+        guard var w = workout, let i = w.exercises.firstIndex(where: { $0.id == entryId }) else { return }
+        let j = i + delta
+        guard j >= 0, j < w.exercises.count else { return }
+        w.exercises.swapAt(i, j)
+        for k in w.exercises.indices { w.exercises[k].position = k }
+        let changed = [w.exercises[i], w.exercises[j]]
+        commit(w)
+        for e in changed { syncEntry(e) }
+    }
+
+    func toggleSuperset(entryId: String) {
+        guard var w = workout else { return }
+        for k in w.exercises.indices { w.exercises[k].position = k }
+        guard let i = w.exercises.firstIndex(where: { $0.id == entryId }) else { return }
+        var changed: [Int] = []
+        if let group = w.exercises[i].supersetGroup {
+            w.exercises[i].supersetGroup = nil
+            changed.append(i)
+            // A group of one isn't a superset any more.
+            let remaining = w.exercises.indices.filter { w.exercises[$0].supersetGroup == group }
+            if remaining.count == 1, let lone = remaining.first {
+                w.exercises[lone].supersetGroup = nil
+                changed.append(lone)
+            }
+        } else {
+            guard i + 1 < w.exercises.count else { return }
+            let used = Set(w.exercises.compactMap(\.supersetGroup))
+            let letter = w.exercises[i + 1].supersetGroup
+                ?? "ABCDEFGHIJKLMNOPQRSTUVWXYZ".map { String($0) }.first { !used.contains($0) } ?? "A"
+            w.exercises[i].supersetGroup = letter
+            w.exercises[i + 1].supersetGroup = letter
+            changed.append(contentsOf: [i, i + 1])
+        }
+        let entries = changed.map { w.exercises[$0] }
+        commit(w)
+        for e in entries { syncEntry(e) }
+    }
+
+    func removeExercise(entryId: String) {
+        guard var w = workout else { return }
+        w.exercises.removeAll { $0.id == entryId }
+        for k in w.exercises.indices { w.exercises[k].position = k }
+        commit(w)
+        outbox.enqueue("DELETE", "/api/workouts/\(w.id)/exercises/\(entryId)", nil, workoutId: w.id)
+        TrainHaptics.warning()
+    }
+
+    func setNotes(entryId: String, _ notes: String) {
+        let value = notes.trimmed.isEmpty ? nil : String(notes.trimmed.prefix(1000))
+        patchEntry(entryId: entryId) { $0.notes = value }
+    }
+
+    func setRest(entryId: String, seconds: Int) {
+        patchEntry(entryId: entryId) { $0.restSeconds = seconds }
+    }
+
+    private func patchEntry(entryId: String, _ change: (inout TrainWorkoutExercise) -> Void) {
+        guard var w = workout, let ei = w.exercises.firstIndex(where: { $0.id == entryId }) else { return }
+        change(&w.exercises[ei])
+        let updated = w.exercises[ei]
+        commit(w)
+        syncEntry(updated)
+    }
+
+    // MARK: Workout
+
+    func rename(_ name: String) {
+        guard var w = workout else { return }
+        let trimmed = String(name.trimmed.prefix(120))
+        guard !trimmed.isEmpty, trimmed != w.name else { return }
+        w.name = trimmed
+        commit(w)
+        outbox.enqueue("PUT", "/api/workouts/\(w.id)", TrainRenameBody(name: trimmed, notes: w.notes), key: "workout:\(w.id)", workoutId: w.id)
+    }
+
+    func saveReadiness(_ r: TrainReadiness) {
+        guard var w = workout else { return }
+        w.readiness = r
+        commit(w)
+        outbox.enqueue("PUT", "/api/workouts/\(w.id)/readiness", r, key: "readiness:\(w.id)", workoutId: w.id)
+    }
+
+    func skipReadiness() {
+        guard let w = workout else { return }
+        UserDefaults.standard.set(true, forKey: "train.readinessSkip.\(w.id)")
+        workout = w // notify observers
+    }
+
+    /// Everything queued reaches the server first; finishing needs a connection (the API computes records).
+    func finish(name: String, notes: String) async -> TrainFinishOutcome {
+        guard let w = workout else { return .failed("No workout in progress.") }
+        rename(name)
+        let remaining = await outbox.drain()
+        if remaining > 0 { return .offline }
+        do {
+            let trimmedNotes = notes.trimmed
+            let result = try await API.shared.post("/api/workouts/\(w.id)/complete",
+                                                   TrainCompleteBody(notes: trimmedNotes.isEmpty ? nil : String(trimmedNotes.prefix(2000))),
+                                                   as: TrainCompleteResult.self)
+            let start = w.startDate
+            let end = Date()
+            Task { await HealthSync.shared.saveWorkout(.traditionalStrengthTraining, start: start, end: end) }
+            UserDefaults.standard.removeObject(forKey: "train.readinessSkip.\(w.id)")
+            let id = result.workoutId ?? w.id
+            let prs = result.newPrs ?? []
+            justFinished = TrainFinished(id: id, prs: prs)
+            clearLocal()
+            Refresh.shared.bump()
+            return .done(workoutId: id, prs: prs)
+        } catch let e as APIError {
+            return .failed(e.message)
+        } catch {
+            return .offline
+        }
+    }
+
+    /// Deletes the workout (queued, so it also works offline) and clears the local copy at once.
+    func discard() async {
+        guard let w = workout else { return }
+        outbox.purge(workoutId: w.id)
+        outbox.enqueue("DELETE", "/api/workouts/\(w.id)", nil, workoutId: w.id)
+        UserDefaults.standard.removeObject(forKey: "train.readinessSkip.\(w.id)")
+        clearLocal()
+        _ = await outbox.drain()
+        Refresh.shared.bump()
+    }
+
+    // MARK: Rest timer
+
+    /// Rest after a set — but inside a superset only after its last exercise.
+    private func startRestAfter(entryId: String, setId: String) {
+        guard let list = workout?.exercises, let index = list.firstIndex(where: { $0.id == entryId }) else { return }
+        let entry = list[index]
+        if let group = entry.supersetGroup, index + 1 < list.count, list[index + 1].supersetGroup == group {
+            stopRest()
+            return
+        }
+        var nextName: String?
+        if let group = entry.supersetGroup {
+            nextName = list.first { $0.supersetGroup == group && $0.sets.contains { !$0.isCompleted && $0.id != setId } }?.exerciseName
+        } else if entry.sets.contains(where: { $0.id != setId && !$0.isCompleted }) {
+            nextName = entry.exerciseName
+        } else {
+            nextName = list.dropFirst(index + 1).first { $0.sets.contains { !$0.isCompleted } }?.exerciseName
+        }
+        startRest(entry.restSeconds ?? Self.defaultRest, label: nextName.map { "Next: \($0)" })
+    }
+
+    func startRest(_ seconds: Int, label: String?) {
+        stopRest()
+        guard seconds > 0 else { return }
+        restTotal = seconds
+        restLabel = label
+        restEndsAt = Date().addingTimeInterval(Double(seconds))
+        armRest()
+    }
+
+    func adjustRest(by delta: Int) {
+        guard let end = restEndsAt else { return }
+        let next = end.addingTimeInterval(Double(delta))
+        if next.timeIntervalSinceNow <= 0 { stopRest(); return }
+        restEndsAt = next
+        restTotal = max(1, restTotal + delta)
+        armRest()
+        TrainHaptics.tick()
+    }
+
+    func stopRest() {
+        restTask?.cancel()
+        restTask = nil
+        restEndsAt = nil
+        restLabel = nil
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["forma.train.rest"])
+    }
+
+    private func armRest() {
+        restTask?.cancel()
+        guard let end = restEndsAt else { return }
+        let label = restLabel
+        restTask = Task { [weak self] in
+            let wait = end.timeIntervalSinceNow
+            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+            if Task.isCancelled { return }
+            self?.restFinished()
+        }
+        // A local notification buzzes when rest ends even with the phone locked.
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: ["forma.train.rest"])
+        center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+            guard granted else { return }
+            let content = UNMutableNotificationContent()
+            content.title = String(localized: "Rest over. Next set!")
+            if let label { content.body = label }
+            content.sound = .default
+            let interval = max(1, end.timeIntervalSinceNow)
+            let request = UNNotificationRequest(identifier: "forma.train.rest", content: content,
+                                                trigger: UNTimeIntervalNotificationTrigger(timeInterval: interval, repeats: false))
+            center.add(request)
+        }
+    }
+
+    private func restFinished() {
+        restEndsAt = nil
+        restLabel = nil
+        restTask = nil
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["forma.train.rest"])
+        TrainHaptics.success()
+        if restSound { AudioServicesPlaySystemSound(SystemSoundID(1005)) }
+    }
+}
