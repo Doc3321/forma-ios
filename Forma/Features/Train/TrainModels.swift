@@ -116,8 +116,14 @@ struct TrainTemplate: Codable, Sendable, Identifiable, Hashable {
     let steps: [JSONValue]?
     let details: JSONValue?
     let runType: String?
+    /// Starred: listed first, and kept first when missed sessions are rescheduled.
+    let isFavorite: Bool?
+    /// Finished workouts from this routine in the last 8 weeks.
+    let timesDone: Int?
+    let lastDoneOn: String?
 
     var isRun: Bool { type == "Running" }
+    var favorite: Bool { isFavorite ?? false }
     var totalSets: Int { exercises.reduce(0) { $0 + $1.targetSets } }
 }
 
@@ -468,6 +474,20 @@ struct TrainCalendarItem: Decodable, Sendable, Identifiable, Hashable {
     let replacedBy: String?
     let goal: String?
     let notes: String?
+    /// The server's "counts toward planned vs done" (older servers don't send it; see `counts`).
+    let serverCounts: Bool?
+    /// push, pull, legs, core, cardio.
+    let muscleGroups: [String]?
+    /// Why a skipped session was missed: NoTime, Sick, Injured or Other (Sick and Injured are excused).
+    let missReason: String?
+
+    enum CodingKeys: String, CodingKey {
+        case date, source, scheduleId, scheduleName, entryId, templateId, sessionId, name, type, week, weekLabel, deload
+        case isOptional, isRest, position, workoutId, completed, hoopsTemplateId, hoopsKind, plannedMinutes, state, plannedFor
+        case movedFrom, movedTo, hoopsSessionId, minutes, minutesEstimated, manuallyCompleted, flexible, placed, replacedBy
+        case goal, notes, muscleGroups, missReason
+        case serverCounts = "counts"
+    }
 
     var id: String {
         "\(source)-\(entryId ?? workoutId ?? hoopsSessionId ?? sessionId ?? name)-\(plannedFor)-\(date)-\(position)"
@@ -475,9 +495,22 @@ struct TrainCalendarItem: Decodable, Sendable, Identifiable, Hashable {
     var isDone: Bool { state == "done" || state == "partial" }
     /// A flexible session not on a day this week: shown as a week-long card, not on a day.
     var isUnplaced: Bool { (flexible ?? false) && !(placed ?? false) }
-    /// Counts toward "done of planned".
+    /// Counts toward "done of planned": the server's rule when it sends one.
     var counts: Bool {
-        source != "log" && !isRest && !isOptional && replacedBy == nil && !["moved", "rest", "unscheduled", "replaced"].contains(state)
+        if let serverCounts { return serverCounts }
+        return source != "log" && !isRest && !isOptional && replacedBy == nil && !["moved", "rest", "unscheduled", "replaced"].contains(state)
+    }
+    /// Sick or injured: missed for a reason that doesn't count against you.
+    var isExcused: Bool { missReason == "Sick" || missReason == "Injured" }
+    /// A schedule session that can still be marked missed (one tap, then the rescheduling proposal).
+    var canMarkMissed: Bool {
+        source == "schedule" && !isRest && entryId != nil && !(flexible ?? false) && workoutId == nil && hoopsSessionId == nil
+            && (state == "planned" || state == "missed")
+    }
+    /// What the rescheduling flow needs to mark this session missed.
+    var missTarget: TrainMissTarget? {
+        guard canMarkMissed, let entryId else { return nil }
+        return TrainMissTarget(entryId: entryId, plannedFor: plannedFor, name: name)
     }
 }
 

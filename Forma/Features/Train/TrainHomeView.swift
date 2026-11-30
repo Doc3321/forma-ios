@@ -15,6 +15,9 @@ struct TrainHomeView: View {
     @State private var overview = Resource<TrainOverview>("/api/strength/analytics/overview?tz=\(TimeZone.current.secondsFromGMT() / 60)")
     @State private var weekly = Resource<[TrainWeeklyVolume]>("/api/strength/analytics/weekly-volume?weeks=12")
     @State private var prs = Resource<[TrainPr]>("/api/prs/")
+    @State private var reschedule = Resource<TrainProposal>(TrainRescheduleAPI.proposalPath)
+    /// Stars toggled here, shown at once while the list reloads.
+    @State private var favoriteOverrides: [String: Bool] = [:]
 
     @State private var goActive = false
     @State private var goRun = false
@@ -34,6 +37,9 @@ struct TrainHomeView: View {
                         .listRowBackground(Color.clear)
                         .listRowInsets(EdgeInsets())
                 }
+            }
+            if let p = reschedule.value, !p.moves.isEmpty {
+                Section { TrainRescheduleBanner(proposal: p) }
             }
             Section {
                 Picker("Section", selection: $tabRaw) {
@@ -70,6 +76,11 @@ struct TrainHomeView: View {
         .live(every: 60) {
             await session.refreshActive()
             await templates.load()
+            // Stars the server now agrees with no longer need the local copy.
+            let loaded = templates.value ?? []
+            favoriteOverrides = favoriteOverrides.filter { id, on in loaded.first { $0.id == id }?.isFavorite != on }
+            reschedule.path = TrainRescheduleAPI.proposalPath
+            await reschedule.load()
             await programs.load()
             if tab == .progress {
                 await overview.load()
@@ -82,14 +93,8 @@ struct TrainHomeView: View {
         }
         .trainActiveDestination($goActive)
         .navigationDestination(isPresented: $goRun) { RunHomeView() }
-        .confirmationDialog("Delete this routine?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-                            titleVisibility: .visible, presenting: deleting) { t in
-            Button("Delete routine", role: .destructive) {
-                Task { await Toaster.shared.run(String(localized: "Routine deleted")) { try await API.shared.delete("/api/templates/\(t.id)") } }
-            }
-        } message: { _ in
-            Text("Past workouts stay in your history.")
-        }
+        .trainRoutineDelete($deleting)
+        .trainRescheduleHost()
         .sheet(item: $exporting) { TrainExportSheet(target: $0) }
         .sheet(isPresented: Binding(get: { tool == "1rm" }, set: { if !$0 { tool = nil } })) { TrainOneRepMaxSheet() }
         .sheet(isPresented: Binding(get: { tool == "plates" }, set: { if !$0 { tool = nil } })) { TrainPlateCalculatorSheet() }
@@ -164,13 +169,27 @@ struct TrainHomeView: View {
                 }
             }
         }
-        ForEach(folders(list), id: \.name) { folder in
+        let favorites = list.filter { isFavorite($0) }
+        if !favorites.isEmpty {
+            Section {
+                ForEach(favorites) { t in routineRow(t, siblings: favorites, all: list) }
+            } header: {
+                Label("Favorites", systemImage: "star.fill")
+            }
+        }
+        ForEach(folders(list.filter { !isFavorite($0) }), id: \.name) { folder in
             Section {
                 ForEach(folder.items) { t in routineRow(t, siblings: folder.items, all: list) }
             } header: {
                 if let name = folder.name { Label(name, systemImage: "folder") } else { Text("My routines") }
             }
         }
+    }
+
+    private func isFavorite(_ t: TrainTemplate) -> Bool { favoriteOverrides[t.id] ?? t.favorite }
+
+    private func toggleFavorite(_ t: TrainTemplate) {
+        TrainFavorites.toggle(t, current: isFavorite(t)) { favoriteOverrides[t.id] = $0 }
     }
 
     private struct Folder { let name: String?; let items: [TrainTemplate] }
@@ -198,7 +217,13 @@ struct TrainHomeView: View {
                         TrainIconChip(symbol: TrainText.sportSymbol(type), tint: TrainText.sportColor(type), size: 30)
                     }
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(t.name).font(.headline).lineLimit(2)
+                        HStack(spacing: 5) {
+                            if isFavorite(t) {
+                                Image(systemName: "star.fill").font(.caption).foregroundStyle(.yellow)
+                                    .accessibilityLabel("Favorite")
+                            }
+                            Text(t.name).font(.headline).lineLimit(2)
+                        }
                         Text(t.isRun ? String(localized: "Running routine") : (t.exercises.map(\.exerciseName).joined(separator: " · ").trainNilIfEmpty ?? "—"))
                             .font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                     }
@@ -221,6 +246,13 @@ struct TrainHomeView: View {
         .contextMenu {
             if session.workout == nil { Button { start(t) } label: { Label("Start", systemImage: "play.fill") } }
             NavigationLink { TrainTemplateEditorView(template: t) } label: { Label("Edit routine", systemImage: "pencil") }
+            Button { toggleFavorite(t) } label: {
+                if isFavorite(t) {
+                    Label("Remove from favorites", systemImage: "star.slash")
+                } else {
+                    Label("Add to favorites", systemImage: "star")
+                }
+            }
             Button { exporting = TrainExportTarget(title: t.name, path: "/api/training/export?templates=\(t.id)") } label: {
                 Label("Copy as training code", systemImage: "doc.on.doc")
             }
@@ -243,6 +275,16 @@ struct TrainHomeView: View {
         }
         .swipeActions(edge: .trailing) {
             Button(role: .destructive) { deleting = t } label: { Label("Delete", systemImage: "trash") }
+        }
+        .swipeActions(edge: .leading) {
+            Button { toggleFavorite(t) } label: {
+                if isFavorite(t) {
+                    Label("Unfavorite", systemImage: "star.slash")
+                } else {
+                    Label("Favorite", systemImage: "star.fill")
+                }
+            }
+            .tint(.yellow)
         }
     }
 

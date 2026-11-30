@@ -60,6 +60,7 @@ struct TrainCalendarView: View {
     @State private var selected = DateOnly.today
     @State private var items: Resource<[TrainCalendarItem]>
     @State private var schedules = Resource<[TrainSchedule]>("/api/training/schedules")
+    @State private var reschedule = Resource<TrainProposal>(TrainRescheduleAPI.proposalPath)
 
     init() {
         let start = TrainDates.weekStart(DateOnly.today)
@@ -75,6 +76,9 @@ struct TrainCalendarView: View {
         let active = (schedules.value ?? []).filter(\.isActive)
         ScrollViewReader { proxy in
             List {
+                if let p = reschedule.value, !p.moves.isEmpty {
+                    Section { TrainRescheduleBanner(proposal: p) }
+                }
                 if schedules.value != nil && active.isEmpty {
                     Section {
                         VStack(alignment: .leading, spacing: 6) {
@@ -164,7 +168,10 @@ struct TrainCalendarView: View {
         .live(every: 60) {
             await items.load()
             await schedules.load()
+            reschedule.path = TrainRescheduleAPI.proposalPath
+            await reschedule.load()
         }
+        .trainRescheduleHost()
     }
 
     private func shift(_ delta: Int) {
@@ -254,6 +261,19 @@ struct TrainWeekStrip: View {
 /// One session in a day list; opens its page, with quick skip / move / done in the context menu.
 struct TrainPlanRow: View {
     let item: TrainCalendarItem
+    @Environment(\.trainMarkMissed) private var markMissed
+
+    private var pillText: String {
+        if item.state == "skipped" && item.missReason != nil {
+            return item.isExcused ? String(localized: "Excused") : String(localized: "Missed")
+        }
+        return TrainText.planState(item.state)
+    }
+
+    private var pillColor: Color {
+        if item.state == "skipped" && item.missReason != nil { return item.isExcused ? Theme.waiting : Theme.urgent }
+        return TrainText.planStateColor(item.state)
+    }
 
     var body: some View {
         NavigationLink { TrainPlanItemView(item: item) } label: {
@@ -267,19 +287,28 @@ struct TrainPlanRow: View {
                     Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
-                if !item.isRest { StatusPill(text: TrainText.planState(item.state), color: TrainText.planStateColor(item.state)) }
+                if !item.isRest { StatusPill(text: pillText, color: pillColor) }
             }
             .opacity(item.state == "moved" ? 0.65 : 1)
         }
         .contextMenu { TrainPlanActions(item: item) }
+        .swipeActions(edge: .leading) {
+            if let target = item.missTarget, let markMissed {
+                Button { markMissed(target) } label: { Label("Missed", systemImage: "xmark.circle") }
+                    .tint(Theme.urgent)
+            }
+        }
     }
 
     private var detail: String {
         var parts: [String] = []
+        if item.state == "skipped", let reason = TrainRescheduleText.missReason(item.missReason) {
+            parts.append(item.isExcused ? String(localized: "\(reason) · doesn't count against you") : reason)
+        }
         if item.isOptional { parts.append(String(localized: "Optional")) }
         if let m = item.minutes ?? item.plannedMinutes { parts.append((item.minutesEstimated ?? false) ? "~\(m) min" : "\(m) min") }
         if item.state == "moved", let to = item.movedTo { parts.append(String(localized: "Moved to \(TrainDates.format(to, .dateTime.weekday(.abbreviated)))")) }
-        if let from = item.movedFrom { parts.append(String(localized: "From \(TrainDates.format(from, .dateTime.weekday(.abbreviated)))")) }
+        if let from = item.movedFrom { parts.append(String(localized: "Moved from \(TrainDates.format(from, .dateTime.weekday(.abbreviated)))")) }
         if let label = item.weekLabel { parts.append(label) }
         if let r = item.replacedBy { parts.append(String(localized: "Replaced by \(r)")) }
         return parts.joined(separator: " · ")
@@ -290,6 +319,7 @@ struct TrainPlanRow: View {
 private struct TrainPlanActions: View {
     let item: TrainCalendarItem
     var onDone: (() -> Void)? = nil
+    @Environment(\.trainMarkMissed) private var markMissed
 
     private var logged: Bool {
         item.workoutId != nil || (item.hoopsSessionId != nil && (item.source != "hoops" || !["planned", "missed", "skipped", "moved"].contains(item.state)))
@@ -303,6 +333,9 @@ private struct TrainPlanActions: View {
                 Button { run("unschedule") } label: { Label("Not this day", systemImage: "calendar.badge.minus") }
                 Button { run("skip") } label: { Label("Cancel this week", systemImage: "minus.circle") }
             } else if canChange {
+                if let target = item.missTarget, let markMissed {
+                    Button { markMissed(target) } label: { Label("Missed", systemImage: "xmark.circle") }
+                }
                 Button { run("skip") } label: { Label("Skip", systemImage: "minus.circle") }
                 Menu {
                     ForEach(moveDays, id: \.self) { d in
@@ -316,7 +349,13 @@ private struct TrainPlanActions: View {
                 Button { run("uncomplete") } label: { Label("Mark not done", systemImage: "circle") }
             }
             if item.state == "skipped" && !logged {
-                Button { run(item.flexible == true ? "restore" : "reset") } label: { Label("Undo skip", systemImage: "arrow.uturn.backward") }
+                Button { run(item.flexible == true ? "restore" : "reset") } label: {
+                    if item.missReason != nil {
+                        Label("Undo missed", systemImage: "arrow.uturn.backward")
+                    } else {
+                        Label("Undo skip", systemImage: "arrow.uturn.backward")
+                    }
+                }
             }
             if (item.movedFrom != nil || item.state == "moved") && !logged {
                 Button { run("reset") } label: {
@@ -356,6 +395,13 @@ struct TrainPlanItemView: View {
                     if let m = item.minutes ?? item.plannedMinutes {
                         Label((item.minutesEstimated ?? false) ? "About \(m) min" : "\(m) min", systemImage: "clock")
                     }
+                    if item.state == "skipped", let r = TrainRescheduleText.missReason(item.missReason) {
+                        Label(item.isExcused ? String(localized: "Missed: \(r) (excused)") : String(localized: "Missed: \(r)"),
+                              systemImage: item.isExcused ? "cross.case" : "xmark.circle")
+                    }
+                    if let from = item.movedFrom {
+                        Label(String(localized: "Moved from \(TrainDates.format(from, .dateTime.weekday(.wide).day()))"), systemImage: "arrow.right")
+                    }
                     if let s = item.scheduleName { Label(s, systemImage: "calendar") }
                     if let w = item.week { Label(item.weekLabel.map { "Week \(w) · \($0)" } ?? "Week \(w)", systemImage: "number") }
                     if item.deload == true { Label("Deload week", systemImage: "arrow.down.right") }
@@ -386,6 +432,7 @@ struct TrainPlanItemView: View {
         .listStyle(.insetGrouped)
         .navigationTitle(item.isRest ? (item.name.isEmpty ? String(localized: "Recovery day") : item.name) : item.name)
         .navigationBarTitleDisplayMode(.inline)
+        .trainRescheduleHost()
     }
 
     @ViewBuilder

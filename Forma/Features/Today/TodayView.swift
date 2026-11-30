@@ -53,6 +53,7 @@ struct TodayView: View {
     @State private var session = Session.shared
     @State private var pushed: TodayRoute?
     @State private var starting = false
+    @State private var activeConflict = false
 
     static func calendarPath() -> String {
         let today = DateOnly.today
@@ -131,6 +132,13 @@ struct TodayView: View {
             }
         }
         .navigationDestination(item: $pushed) { route in route.view }
+        .trainRescheduleHost()
+        .alert("A workout is in progress", isPresented: $activeConflict) {
+            Button("Open it") { pushed = .move }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Finish or discard it before starting another.")
+        }
         .live(every: 30) {
             // A day change while the app stays open moves every "today" query along.
             calendar.path = TodayView.calendarPath()
@@ -158,11 +166,17 @@ struct TodayView: View {
             let minutes = item.minutes ?? item.plannedMinutes
             TodayHeroShell(sport: sport, eyebrow: String(localized: "Today's plan") + " · " + sport.label, title: item.name,
                            meta: minutes.map { String(localized: "\(Int($0.rounded())) min") }) {
-                Button { start(item) } label: {
-                    heroButtonLabel(item.state == "inProgress" ? String(localized: "Resume") : sport.startLabel)
+                HStack(spacing: 10) {
+                    Button { start(item) } label: {
+                        heroButtonLabel(item.state == "inProgress" ? String(localized: "Resume") : sport.startLabel)
+                    }
+                    .buttonStyle(.glass)
+                    .disabled(starting)
+                    if let target = missTarget(item) {
+                        TrainMarkMissedButton(target: target, compact: true)
+                            .foregroundStyle(.white)
+                    }
                 }
-                .buttonStyle(.glass)
-                .disabled(starting)
                 if pending.count > 1 {
                     Text("+\(pending.count - 1) more today").font(.footnote.weight(.medium)).foregroundStyle(.white.opacity(0.85))
                         .frame(maxWidth: .infinity)
@@ -200,6 +214,13 @@ struct TodayView: View {
         }
     }
 
+    /// A planned (or missed) schedule session not started yet can be marked missed in one tap.
+    private func missTarget(_ item: TodayPlanItem) -> TrainMissTarget? {
+        guard item.source == "schedule", let entryId = item.entryId, item.workoutId == nil,
+              item.state == "planned" || item.state == "missed" else { return nil }
+        return TrainMissTarget(entryId: entryId, plannedFor: item.plannedFor ?? item.date, name: item.name)
+    }
+
     private func heroButtonLabel(_ text: String) -> some View {
         Label(text, systemImage: "play.fill")
             .font(.headline)
@@ -230,6 +251,10 @@ struct TodayView: View {
                     UINotificationFeedbackGenerator().notificationOccurred(.success)
                     Refresh.shared.bump()
                     pushed = .move
+                } catch let e as APIError where e.code == "workout_active" {
+                    // Another workout is already running: offer to open it instead.
+                    UINotificationFeedbackGenerator().notificationOccurred(.warning)
+                    activeConflict = true
                 } catch {
                     Toaster.shared.show(error.localizedDescription, error: true)
                 }

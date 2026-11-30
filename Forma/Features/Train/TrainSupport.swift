@@ -282,6 +282,16 @@ enum TrainStarter {
             return true
         } catch let e as APIError where e.code == "template_is_run" {
             Toaster.shared.show("Running routines are recorded from Run.", error: true)
+        } catch let e as APIError where e.code == "workout_active" {
+            // Another workout is running (started on another device or the web): open that one instead.
+            await session.refreshActive()
+            if session.workout != nil {
+                Toaster.shared.show(String(localized: "A workout is already in progress. Finish or discard it first."))
+                TrainHaptics.warning()
+                return true
+            }
+            Toaster.shared.show(e.message, error: true)
+            TrainHaptics.error()
         } catch {
             Toaster.shared.show(error.localizedDescription, error: true)
             TrainHaptics.error()

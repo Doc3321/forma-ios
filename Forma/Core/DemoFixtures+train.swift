@@ -33,13 +33,14 @@ private enum TrainDemo {
         return #"{"id":"\#(id)","exerciseId":"\#(exerciseId)","exerciseName":"\#(name)","muscleGroup":"\#(muscle)","position":\#(position),"supersetGroup":\#(group),"targetSets":\#(sets),"targetRepsMin":\#(repsMin),"targetRepsMax":\#(repsMax),"targetRpe":null,"restSeconds":120,"warmupSets":\#(warmups),"notes":null,"tracking":"\#(tracking)","category":"Strength","targetRir":null,"targetWeightKg":null,"tempo":null,"targetDurationSeconds":\#(dur),"details":null,"slotKey":"slot-\#(id)"}"#
     }
 
-    static func template(_ id: String, _ name: String, folder: String?, sortOrder: Int, updated: String, exercises: [String]) -> String {
+    static func template(_ id: String, _ name: String, folder: String?, sortOrder: Int, updated: String,
+                         favorite: Bool = false, timesDone: Int = 0, exercises: [String]) -> String {
         let f = folder.map { "\"\($0)\"" } ?? "null"
         let list = exercises.joined(separator: ",")
-        return #"{"id":"\#(id)","name":"\#(name)","notes":null,"folder":\#(f),"sortOrder":\#(sortOrder),"updatedAt":"\#(updated)","exercises":[\#(list)],"circuits":[],"type":"Strength","steps":[],"details":null,"runType":null}"#
+        return #"{"id":"\#(id)","name":"\#(name)","notes":null,"folder":\#(f),"sortOrder":\#(sortOrder),"updatedAt":"\#(updated)","exercises":[\#(list)],"circuits":[],"type":"Strength","steps":[],"details":null,"runType":null,"isFavorite":\#(favorite),"timesDone":\#(timesDone),"lastDoneOn":null}"#
     }
 
-    static let upperA = template("t-upper-a", "Upper A", folder: "Upper / Lower", sortOrder: 0, updated: at(-3, hour: 9), exercises: [
+    static let upperA = template("t-upper-a", "Upper A", folder: "Upper / Lower", sortOrder: 0, updated: at(-3, hour: 9), favorite: true, timesDone: 7, exercises: [
         templateExercise("te1", "e-bench", "Bench Press", "Chest", position: 0, sets: 3, repsMin: 6, repsMax: 8, warmups: 2),
         templateExercise("te2", "e-row", "Barbell Row", "Back", position: 1, sets: 3, repsMin: 8, repsMax: 10),
         templateExercise("te3", "e-ohp", "Overhead Press", "Shoulders", position: 2, sets: 3, repsMin: 8, repsMax: 10, superset: "A"),
@@ -87,13 +88,23 @@ private enum TrainDemo {
         }.joined(separator: ",") + "]"
     }
 
+    static func muscles(_ name: String, _ type: String) -> String {
+        if type == "Basketball" || type == "Running" { return #"["legs","cardio"]"# }
+        if name.hasPrefix("Upper") { return #"["push","pull"]"# }
+        if name.hasPrefix("Lower") { return #"["legs","core"]"# }
+        if name.hasPrefix("Core") { return #"["core"]"# }
+        return "[]"
+    }
+
     static func item(_ offset: Int, name: String, type: String, entry: String, template: String?, position: Int = 0,
-                     isRest: Bool = false, workoutId: String? = nil, hoopsKind: String? = nil, minutes: Int? = nil) -> String {
+                     isRest: Bool = false, workoutId: String? = nil, hoopsKind: String? = nil, minutes: Int? = nil,
+                     state forced: String? = nil, missReason: String? = nil, movedFrom: String? = nil) -> String {
         let date = day(offset)
-        let state: String = isRest ? "rest" : (workoutId != nil ? "done" : (offset < 0 ? "missed" : "planned"))
+        let state: String = forced ?? (isRest ? "rest" : (workoutId != nil ? "done" : (offset < 0 ? "missed" : "planned")))
         func q(_ s: String?) -> String { s.map { "\"\($0)\"" } ?? "null" }
         let mins = minutes.map { String($0) } ?? "null"
-        return #"{"date":"\#(date)","source":"schedule","scheduleId":"s1","scheduleName":"Upper / Lower + court","entryId":"\#(entry)","templateId":\#(q(template)),"sessionId":null,"name":"\#(name)","type":"\#(type)","week":null,"weekLabel":null,"deload":false,"isOptional":false,"isRest":\#(isRest),"position":\#(position),"workoutId":\#(q(workoutId)),"completed":\#(workoutId != nil),"hoopsTemplateId":null,"hoopsKind":\#(q(hoopsKind)),"plannedMinutes":\#(mins),"state":"\#(state)","plannedFor":"\#(date)","movedFrom":null,"movedTo":null,"hoopsSessionId":null,"minutes":\#(mins),"minutesEstimated":false,"manuallyCompleted":false,"flexible":false,"placed":false,"format":null,"variant":null,"customFormat":null,"goal":null,"notes":null,"replacesEntryId":null,"replacedBy":null,"lowerBody":\#(type == "Strength" && name.hasPrefix("Lower")),"conflicts":null}"#
+        let counts = !isRest && !["moved", "rest", "unscheduled", "replaced"].contains(state)
+        return #"{"date":"\#(date)","source":"schedule","scheduleId":"s1","scheduleName":"Upper / Lower + court","entryId":"\#(entry)","templateId":\#(q(template)),"sessionId":null,"name":"\#(name)","type":"\#(type)","week":null,"weekLabel":null,"deload":false,"isOptional":false,"isRest":\#(isRest),"position":\#(position),"workoutId":\#(q(workoutId)),"completed":\#(workoutId != nil),"hoopsTemplateId":null,"hoopsKind":\#(q(hoopsKind)),"plannedMinutes":\#(mins),"state":"\#(state)","plannedFor":"\#(movedFrom ?? date)","movedFrom":\#(q(movedFrom)),"movedTo":null,"hoopsSessionId":null,"minutes":\#(mins),"minutesEstimated":false,"manuallyCompleted":false,"flexible":false,"placed":false,"format":null,"variant":null,"customFormat":null,"goal":null,"notes":null,"replacesEntryId":null,"replacedBy":null,"lowerBody":\#(type == "Strength" && name.hasPrefix("Lower")),"conflicts":null,"counts":\#(counts),"muscleGroups":\#(isRest ? "null" : muscles(name, type)),"missReason":\#(q(missReason))}"#
     }
 
     static var calendar: String {
@@ -103,7 +114,11 @@ private enum TrainDemo {
         return "[" + [
             item(off(1), name: "Upper A", type: "Strength", entry: "en1", template: "t-upper-a", workoutId: off(1) < 0 ? "w1" : nil, minutes: 60),
             item(off(2), name: "Team practice", type: "Basketball", entry: "en2", template: nil, hoopsKind: "TeamPractice", minutes: 120),
+            item(off(2), name: "Tempo run", type: "Running", entry: "en7", template: nil, position: 1, minutes: 40,
+                 state: "skipped", missReason: "Sick"),
             item(off(3), name: "Lower A", type: "Strength", entry: "en3", template: "t-lower-a", minutes: 55),
+            item(off(4), name: "Core finisher", type: "Strength", entry: "en6", template: nil, minutes: 20,
+                 state: off(4) < 0 ? "missed" : "planned", movedFrom: day(off(3))),
             item(off(5), name: "Upper A", type: "Strength", entry: "en4", template: "t-upper-a", minutes: 60),
             item(off(6), name: "Rest day", type: "Rest", entry: "en5", template: nil, isRest: true),
         ].joined(separator: ",") + "]"
@@ -129,6 +144,41 @@ private enum TrainDemo {
     static let dashboard = #"{"today":{"hasActiveWorkout":false,"activeWorkoutId":null,"plannedRun":null},"nutrition":{"calories":1650,"targetCalories":2500,"proteinG":120,"targetProteinG":170,"carbsG":180,"targetCarbsG":280,"fatG":55,"targetFatG":80},"weightTrend":null,"runningWeek":{"distanceKm":14.2,"plannedKm":20,"runs":2},"strengthWeek":{"workouts":2,"sets":31,"volumeKg":9850},"week":[{"date":"\#(day(-1))","strength":true,"run":false,"plannedRun":false,"hoops":true,"ride":false}],"upcoming":[],"recentPrs":[],"trainingWeek":{"workoutsThisWeek":2,"weeklyGoal":4,"weekStreak":7},"water":{"todayMl":1250,"targetMl":3000},"ridingWeek":{"distanceKm":32.5,"rides":1}}"#
 
     static let importResult = #"{"saved":false,"name":"Upper / Lower","workouts":[{"index":0,"name":"Upper A","type":"Strength","target":"routine","templateId":null,"hoopsTemplateId":null,"reused":false,"nameTaken":false,"scheduled":true}],"scheduleId":null,"alreadyScheduled":false,"startDate":"\#(DateOnly.today)","weeks":null,"unresolved":[],"newExercises":[],"warnings":[],"conflicts":[],"unresolvedDrills":[],"newDrills":[]}"#
+
+    // MARK: Rescheduling (GET /api/training/reschedule, POST /api/training/missed and /reschedule/apply)
+
+    static func psession(_ entry: String, _ offset: Int, _ title: String, kind: String = "gym", minutes: Int, muscles: String,
+                         state: String = "planned", missed: Bool = false, moved: Bool = false) -> String {
+        #"{"sessionId":"\#(entry):\#(day(offset))","entryId":"\#(entry)","plannedFor":"\#(day(offset))","title":"\#(title)","kind":"\#(kind)","minutes":\#(minutes),"muscleGroups":\#(muscles),"optional":false,"state":"\#(state)","missed":\#(missed),"moved":\#(moved)}"#
+    }
+
+    static func pday(_ offset: Int, rest: Bool = false, _ sessions: [String]) -> String {
+        #"{"date":"\#(day(offset))","restDay":\#(rest),"sessions":[\#(sessions.joined(separator: ","))]}"#
+    }
+
+    /// Yesterday's Lower A and core finisher were missed; Lower A goes to tomorrow, the finisher merges into the
+    /// day after, and the tempo run can't fit without stacking legs on consecutive days.
+    static var proposal: String {
+        let upperDone = psession("en1", -2, "Upper A", minutes: 60, muscles: #"["push","pull"]"#, state: "done")
+        let tempo = psession("en7", -2, "Tempo run", kind: "run", minutes: 40, muscles: #"["legs","cardio"]"#, state: "missed", missed: true)
+        let lower = psession("en3", -1, "Lower A", minutes: 55, muscles: #"["legs","core"]"#, state: "missed", missed: true)
+        let core = psession("en6", -1, "Core finisher", minutes: 20, muscles: #"["core"]"#, state: "missed", missed: true)
+        let upperB = psession("en8", 0, "Upper B", minutes: 60, muscles: #"["push","pull"]"#)
+        let upperA = psession("en4", 2, "Upper A", minutes: 60, muscles: #"["push","pull"]"#)
+        let lowerMoved = psession("en3", -1, "Lower A", minutes: 55, muscles: #"["legs","core"]"#, missed: true, moved: true)
+        let coreMoved = psession("en6", -1, "Core finisher", minutes: 20, muscles: #"["core"]"#, missed: true, moved: true)
+        let before = [pday(-2, [upperDone, tempo]), pday(-1, [core, lower]), pday(0, [upperB]), pday(1, []), pday(2, [upperA]), pday(3, rest: true, [])]
+        let after = [pday(-2, [upperDone, tempo]), pday(-1, []), pday(0, [upperB]), pday(1, [lowerMoved]), pday(2, [upperA, coreMoved]), pday(3, rest: true, [])]
+        let moves = #"[{"sessionId":"en3:\#(day(-1))","entryId":"en3","plannedFor":"\#(day(-1))","from":"\#(day(-1))","to":"\#(day(1))","merged":false},{"sessionId":"en6:\#(day(-1))","entryId":"en6","plannedFor":"\#(day(-1))","from":"\#(day(-1))","to":"\#(day(2))","merged":true}]"#
+        let drops = #"[{"sessionId":"en7:\#(day(-2))","entryId":"en7","plannedFor":"\#(day(-2))","reason":"muscle_overlap"}]"#
+        return #"{"today":"\#(day(0))","from":"\#(day(0))","to":"\#(day(3))","before":[\#(before.joined(separator: ","))],"after":[\#(after.joined(separator: ","))],"moves":\#(moves),"drops":\#(drops),"goal":{"target":5,"plannedAfter":5,"doneSoFar":1},"warnings":["sessions_dropped"]}"#
+    }
+
+    /// After applying: nothing left to move.
+    static var settled: String {
+        let days = (0...3).map { pday($0, rest: $0 == 3, []) }.joined(separator: ",")
+        return #"{"applied":2,"proposal":{"today":"\#(day(0))","from":"\#(day(0))","to":"\#(day(3))","before":[\#(days)],"after":[\#(days)],"moves":[],"drops":[],"goal":{"target":5,"plannedAfter":5,"doneSoFar":1},"warnings":["nothing_missed"]}}"#
+    }
 
     static func routes() -> [String: String] {
         var detail: [String: String] = [:]
@@ -176,6 +226,9 @@ private enum TrainDemo {
             "PUT /api/training/schedules/": schedule,
             "POST /api/training/schedules": schedule,
             "POST /api/training/import": importResult,
-        ]
+            "GET /api/training/reschedule": proposal,
+            "POST /api/training/missed": proposal,
+            "POST /api/training/reschedule/apply": settled,
+            "POST /api/training/reschedule/dismiss": "{}",        ]
     }
 }

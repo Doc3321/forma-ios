@@ -180,6 +180,8 @@ private struct TrainRenameBody: Encodable {
 
 private struct TrainCompleteBody: Encodable {
     let notes: String?
+    /// Sets done on this device: the server refuses the finish (409 unsynced_sets) if any haven't reached it yet.
+    var completedSetIds: [String]? = nil
 }
 
 enum TrainFinishOutcome {
@@ -613,15 +615,31 @@ final class TrainActiveSession {
         if remaining > 0 { return .offline }
         do {
             let trimmedNotes = notes.trimmed
-            let result = try await API.shared.post("/api/workouts/\(w.id)/complete",
-                                                   TrainCompleteBody(notes: trimmedNotes.isEmpty ? nil : String(trimmedNotes.prefix(2000))),
-                                                   as: TrainCompleteResult.self)
+            // Only real (UUID) ids can be claimed; the server keeps just what it has otherwise.
+            let claimed = (workout ?? w).exercises.flatMap(\.sets).filter(\.isCompleted).map(\.id)
+                .filter { UUID(uuidString: $0) != nil }
+            let body = TrainCompleteBody(notes: trimmedNotes.isEmpty ? nil : String(trimmedNotes.prefix(2000)),
+                                         completedSetIds: claimed.isEmpty ? nil : Array(claimed.prefix(2000)))
+            var result: TrainCompleteResult?
+            var attempt = 0
+            while result == nil {
+                do {
+                    result = try await API.shared.post("/api/workouts/\(w.id)/complete", body, as: TrainCompleteResult.self)
+                } catch let e as APIError where e.code == "unsynced_sets" && attempt < 2 {
+                    // Some sets are still queued: send them, then finish again.
+                    attempt += 1
+                    outbox.kick()
+                    if await outbox.drain() > 0 { return .offline }
+                    try? await Task.sleep(for: .milliseconds(400 * attempt))
+                }
+            }
+            guard let completed = result else { return .failed(String(localized: "Couldn't finish the workout.")) }
             let start = w.startDate
             let end = Date()
             Task { await HealthSync.shared.saveWorkout(.traditionalStrengthTraining, start: start, end: end) }
             UserDefaults.standard.removeObject(forKey: "train.readinessSkip.\(w.id)")
-            let id = result.workoutId ?? w.id
-            let prs = result.newPrs ?? []
+            let id = completed.workoutId ?? w.id
+            let prs = completed.newPrs ?? []
             justFinished = TrainFinished(id: id, prs: prs)
             clearLocal()
             Refresh.shared.bump()

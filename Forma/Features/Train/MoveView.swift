@@ -4,6 +4,7 @@ import SwiftUI
 struct MoveView: View {
     @State private var dashboard = Resource<TrainDashboard>("/api/dashboard")
     @State private var session = TrainActiveSession.shared
+    @State private var reschedule = Resource<TrainProposal>(TrainRescheduleAPI.proposalPath)
 
     private struct Sport: Identifiable {
         let id: String
@@ -33,6 +34,10 @@ struct MoveView: View {
                         .buttonStyle(.plain)
                 }
 
+                if let p = reschedule.value, !p.moves.isEmpty {
+                    TrainRescheduleBanner(proposal: p, card: true)
+                }
+
                 VStack(spacing: 0) {
                     NavigationLink { TrainHistoryView() } label: {
                         hubRow(symbol: "clock.arrow.circlepath", title: "History", hint: "Everything you finished, every sport")
@@ -56,7 +61,11 @@ struct MoveView: View {
         }
         .background(Color(.systemGroupedBackground))
         .navigationTitle("Train")
-        .live(dashboard, every: 60)
+        .live(every: 60) {
+            await dashboard.load()
+            reschedule.path = TrainRescheduleAPI.proposalPath
+            await reschedule.load()
+        }
         .task { await session.refreshActive() }
     }
 

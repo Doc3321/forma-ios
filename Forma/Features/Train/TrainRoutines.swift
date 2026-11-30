@@ -145,7 +145,8 @@ struct TrainTemplateEditorView: View {
     @State private var initial: TrainEditorDraft
     @State private var openId: String?
     @State private var pickerOpen = false
-    @State private var deleteConfirm = false
+    @State private var deleting: TrainTemplate?
+    @State private var favorite: Bool?
     @State private var saving = false
     @State private var error: String?
     @State private var restored = false
@@ -247,7 +248,7 @@ struct TrainTemplateEditorView: View {
                 Section {
                     Button { start(template) } label: { Label("Start this routine", systemImage: "play.fill") }
                         .disabled(dirty)
-                    Button(role: .destructive) { deleteConfirm = true } label: { Label("Delete routine", systemImage: "trash") }
+                    Button(role: .destructive) { deleting = template } label: { Label("Delete routine", systemImage: "trash") }
                 } footer: {
                     if dirty { Text("Save your changes before starting.") }
                 }
@@ -257,6 +258,17 @@ struct TrainTemplateEditorView: View {
         .navigationTitle(template == nil ? String(localized: "New routine") : String(localized: "Edit routine"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            if let template {
+                ToolbarItem(placement: .primaryAction) {
+                    let on = favorite ?? template.favorite
+                    Button {
+                        TrainFavorites.toggle(template, current: on) { favorite = $0 }
+                    } label: {
+                        Image(systemName: on ? "star.fill" : "star").foregroundStyle(on ? Color.yellow : Color.primary)
+                    }
+                    .accessibilityLabel(on ? Text("Remove from favorites") : Text("Add to favorites"))
+                }
+            }
             ToolbarItem(placement: .confirmationAction) {
                 Button("Save") { Task { await save() } }
                     .disabled(draft.name.trimmed.isEmpty || draft.items.isEmpty || saving)
@@ -268,22 +280,10 @@ struct TrainTemplateEditorView: View {
                 openId = nil
             }
         }
-        .confirmationDialog("Delete this routine?", isPresented: $deleteConfirm, titleVisibility: .visible) {
-            Button("Delete routine", role: .destructive) {
-                guard let id = template?.id else { return }
-                Task {
-                    do {
-                        try await API.shared.delete("/api/templates/\(id)")
-                        UserDefaults.standard.removeObject(forKey: draftKey)
-                        TrainHaptics.success()
-                        Refresh.shared.bump()
-                        dismiss()
-                    } catch {
-                        Toaster.shared.show(error.localizedDescription, error: true)
-                    }
-                }
-            }
-        } message: { Text("Past workouts stay in your history.") }
+        .trainRoutineDelete($deleting) {
+            UserDefaults.standard.removeObject(forKey: draftKey)
+            dismiss()
+        }
         .trainActiveDestination($goActive)
         .live(templates, every: 300)
         .onAppear(perform: restoreDraft)
