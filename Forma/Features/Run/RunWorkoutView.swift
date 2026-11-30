@@ -236,9 +236,9 @@ private struct RunMoveSheet: View {
     private func save(_ target: String) async {
         busy = true
         defer { busy = false }
-        struct Body: Encodable { let date: String }
+        struct ReqBody: Encodable { let date: String }
         do {
-            let r = try await API.shared.post("/api/coach/sessions/\(session.id)/reschedule", Body(date: target), as: RunRescheduleResult.self)
+            let r = try await API.shared.post("/api/coach/sessions/\(session.id)/reschedule", ReqBody(date: target), as: RunRescheduleResult.self)
             Toaster.shared.show(r.swapped == true ? "Swapped with the workout on that day." : "Workout moved.")
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             Refresh.shared.bump()
@@ -296,10 +296,10 @@ private struct RunLinkRunSheet: View {
     private func link(_ r: RunActivity) async {
         busy = true
         defer { busy = false }
-        struct Body: Encodable { let runId: String }
+        struct ReqBody: Encodable { let runId: String }
         var ok = false
         await Toaster.shared.run("Marked as done.") {
-            try await API.shared.post("/api/coach/sessions/\(session.id)/complete", Body(runId: r.id))
+            try await API.shared.post("/api/coach/sessions/\(session.id)/complete", ReqBody(runId: r.id))
             ok = true
         }
         if ok { dismiss() }

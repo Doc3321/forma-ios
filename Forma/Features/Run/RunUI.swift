@@ -524,9 +524,9 @@ private struct RunAddGearSheet: View {
 
     private func save() async {
         busy = true
-        struct Body: Encodable { let name: String; let initialKm: Double? }
+        struct ReqBody: Encodable { let name: String; let initialKm: Double? }
         let km = RunFmt.number(initial).map { RunFmt.fromUnit($0) }
-        let body = Body(name: String(name.trimmed.prefix(80)), initialKm: (km ?? 0) > 0 ? km : nil)
+        let body = ReqBody(name: String(name.trimmed.prefix(80)), initialKm: (km ?? 0) > 0 ? km : nil)
         var ok = false
         await Toaster.shared.run("Shoes added") {
             let _: JSONValue = try await API.shared.post("/api/gear/", body, as: JSONValue.self)

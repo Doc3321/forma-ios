@@ -288,13 +288,13 @@ struct HoopsPlanItemSheet: View {
         Task {
             await Toaster.shared.run(String(localized: "Plan updated")) {
                 if item.source == "hoops" {
-                    struct Body: Encodable { let slotId: String; let plannedFor: String; let action: String; let newDate: String?; let clientUpdatedAt: Int64 }
+                    struct ReqBody: Encodable { let slotId: String; let plannedFor: String; let action: String; let newDate: String?; let clientUpdatedAt: Int64 }
                     let a = action == "move" || action == "skip" || action == "reset" ? action : "reset"
-                    try await API.shared.post("/api/hoops/occurrences", Body(slotId: entry, plannedFor: item.plannedDay, action: a, newDate: date,
+                    try await API.shared.post("/api/hoops/occurrences", ReqBody(slotId: entry, plannedFor: item.plannedDay, action: a, newDate: date,
                                                                               clientUpdatedAt: HoopsStamp.next()))
                 } else {
-                    struct Body: Encodable { let entryId: String; let plannedFor: String; let action: String; let date: String? }
-                    try await API.shared.post("/api/training/occurrences", Body(entryId: entry, plannedFor: item.plannedDay, action: action, date: date))
+                    struct ReqBody: Encodable { let entryId: String; let plannedFor: String; let action: String; let date: String? }
+                    try await API.shared.post("/api/training/occurrences", ReqBody(entryId: entry, plannedFor: item.plannedDay, action: action, date: date))
                 }
             }
             busy = false

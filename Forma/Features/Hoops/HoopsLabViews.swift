@@ -375,8 +375,8 @@ struct HoopsWorkoutPreview: View {
         Task {
             defer { busy = false }
             do {
-                struct Body: Encodable { let name: String? }
-                let created = try await API.shared.post("/api/hoops/templates/\(t.id)/copy", Body(name: nil), as: HoopsTemplate.self)
+                struct ReqBody: Encodable { let name: String? }
+                let created = try await API.shared.post("/api/hoops/templates/\(t.id)/copy", ReqBody(name: nil), as: HoopsTemplate.self)
                 await library.load()
                 Toaster.shared.show(edit ? String(localized: "Copied to your workouts") : String(localized: "Copy saved to your workouts"))
                 if edit { editTarget = created }
@@ -459,10 +459,10 @@ struct HoopsScheduleSheet: View {
         busy = true
         Task {
             defer { busy = false }
-            struct Body: Encodable { let date: String; let weekly: Bool }
+            struct ReqBody: Encodable { let date: String; let weekly: Bool }
             let day = DateOnly.string(date)
             do {
-                try await API.shared.post("/api/hoops/templates/\(template.id)/schedule\(weeks > 1 ? "?weeks=\(weeks)" : "")", Body(date: day, weekly: weeks > 1))
+                try await API.shared.post("/api/hoops/templates/\(template.id)/schedule\(weeks > 1 ? "?weeks=\(weeks)" : "")", ReqBody(date: day, weekly: weeks > 1))
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
                 Toaster.shared.show(HoopsText.fmt(String(localized: "Planned for {date}"), ["date": HoopsDay.long(day)]))
                 Refresh.shared.bump()

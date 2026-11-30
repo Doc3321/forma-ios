@@ -671,7 +671,7 @@ struct HoopsImportView: View {
     }
 
     private struct DrillChoice: Encodable { let drillId: String?; let create: Bool }
-    private struct Body: Encodable {
+    private struct ReqBody: Encodable {
         let document: JSONValue
         let schedule: Bool
         let timeZone: String
@@ -701,7 +701,7 @@ struct HoopsImportView: View {
         busy = true
         defer { busy = false }
         do {
-            preview = try await API.shared.post("/api/training/import?dryRun=true", Body(document: doc, schedule: false, timeZone: TimeZone.current.identifier, drills: nil),
+            preview = try await API.shared.post("/api/training/import?dryRun=true", ReqBody(document: doc, schedule: false, timeZone: TimeZone.current.identifier, drills: nil),
                                                 as: HoopsImportResult.self)
             if preview?.workouts.contains(where: { $0.target == "hoops" }) == false {
                 problem = String(localized: "This looks like a gym workout, not a basketball one. Import it in Train.")
@@ -719,7 +719,7 @@ struct HoopsImportView: View {
         var drills: [String: DrillChoice] = [:]
         for name in preview?.unresolvedDrills ?? [] { drills[name] = DrillChoice(drillId: nil, create: true) }
         do {
-            imported = try await API.shared.post("/api/training/import", Body(document: doc, schedule: false, timeZone: TimeZone.current.identifier,
+            imported = try await API.shared.post("/api/training/import", ReqBody(document: doc, schedule: false, timeZone: TimeZone.current.identifier,
                                                                                drills: drills.isEmpty ? nil : drills), as: HoopsImportResult.self)
             await library.load()
             UINotificationFeedbackGenerator().notificationOccurred(.success)

@@ -353,14 +353,14 @@ private struct RunAddGoalSheet: View {
         if !targetTime.trimmed.isEmpty && target == nil { error = "Enter a time like 45:00 or 1:05:30."; return }
         let km = RunFmt.number(customKm)
         if distance == "Custom" && !((km ?? 0) > 0) { error = "Custom races need a distance in km."; return }
-        struct Body: Encodable {
+        struct ReqBody: Encodable {
             let name: String
             let distance: String
             let distanceKm: Double?
             let targetTimeSeconds: Int?
             let raceDate: String?
         }
-        let body = Body(name: name.trimmed.isEmpty ? RunCopy.raceDistance(distance) : String(name.trimmed.prefix(120)),
+        let body = ReqBody(name: name.trimmed.isEmpty ? RunCopy.raceDistance(distance) : String(name.trimmed.prefix(120)),
                         distance: distance, distanceKm: distance == "Custom" ? km : nil, targetTimeSeconds: target,
                         raceDate: hasDate ? DateOnly.string(raceDate) : nil)
         busy = true
