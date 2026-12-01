@@ -2,8 +2,9 @@ import SwiftUI
 import UIKit
 import UserNotifications
 
-/// Supplement reminders as local notifications (the web uses push). Rebuilt from the supplement list
-/// every time it loads or changes, so the phone always matches the server's schedules.
+/// Supplement reminders as local notifications, used until the server confirms it pushes them to this phone
+/// (`PushRegistrar.serverDeliversReminders`). Rebuilt from the supplement list every time it loads or changes,
+/// so the phone always matches the server's schedules.
 enum FoodReminders {
     private static let prefix = "forma.supplement."
     /// iOS keeps at most 64 pending local notifications per app; leave room for other features.
@@ -26,7 +27,8 @@ enum FoodReminders {
     /// Replaces this app's supplement reminders with the active schedules that ask for one.
     static func sync(_ supplements: [FoodSupplement], enabled: Bool) async {
         await clear()
-        guard enabled, !Config.demo else { return }
+        // The server pushes reminders to this phone (and skips doses already recorded): no local copies.
+        guard enabled, !Config.demo, !PushRegistrar.serverDeliversReminders else { return }
         let st = await status()
         guard st == .authorized || st == .provisional || st == .ephemeral else { return }
         let center = UNUserNotificationCenter.current()

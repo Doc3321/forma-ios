@@ -2,6 +2,8 @@ import SwiftUI
 
 @main
 struct FormaApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+
     var body: some Scene {
         WindowGroup {
             RootView()
@@ -31,6 +33,7 @@ final class Session {
 struct RootView: View {
     @State private var signedIn = API.shared.hasSession
     @State private var tab = Config.demo ? (ProcessInfo.processInfo.environment["FORMA_TAB"] ?? "today") : "today"
+    @State private var pushRouter = PushRouter.shared
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
@@ -43,7 +46,9 @@ struct RootView: View {
                     Tab("More", systemImage: "square.grid.2x2", value: "more") { NavigationStack { MoreView() } }
                 }
                 .tabBarMinimizeBehavior(.onScrollDown)
-                .task { await Session.shared.load(); await HealthSync.shared.syncIfAllowed() }
+                .task { await Session.shared.load(); await PushRegistrar.shared.start(); await HealthSync.shared.syncIfAllowed() }
+                // A tapped push opens its screen from the Today tab.
+                .onChange(of: pushRouter.pending) { if pushRouter.pending != nil { tab = "today" } }
             } else {
                 LoginView { withAnimation { signedIn = true } }
             }

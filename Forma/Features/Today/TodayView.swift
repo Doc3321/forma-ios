@@ -52,6 +52,7 @@ struct TodayView: View {
     @State private var checkIns = BodyCheckInStore()
     @State private var session = Session.shared
     @State private var pushed: TodayRoute?
+    @State private var pushRouter = PushRouter.shared
     @State private var starting = false
     @State private var activeConflict = false
 
@@ -132,6 +133,12 @@ struct TodayView: View {
             }
         }
         .navigationDestination(item: $pushed) { route in route.view }
+        // A tapped push notification: open the screen its link points at.
+        .task(id: pushRouter.pending) {
+            guard let route = pushRouter.pending else { return }
+            pushRouter.pending = nil
+            pushed = route
+        }
         .trainRescheduleHost()
         .alert("A workout is in progress", isPresented: $activeConflict) {
             Button("Open it") { pushed = .move }

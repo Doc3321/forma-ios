@@ -144,6 +144,7 @@ struct MoreView: View {
     private func signOut() {
         signingOut = true
         Task {
+            await PushRegistrar.shared.unregister()  // needs the session, so before logging out
             try? await API.shared.post("/api/auth/logout")
             API.shared.signOutLocally()
             signingOut = false
