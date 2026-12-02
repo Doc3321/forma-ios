@@ -89,7 +89,7 @@ jobs:
           xcodebuild archive -project Forma.xcodeproj -scheme Forma -configuration Release -destination "generic/platform=iOS" \
             -archivePath build/Forma.xcarchive -allowProvisioningUpdates \
             -authenticationKeyPath ~/private_keys/AuthKey_${ASC_KEY_ID}.p8 -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
-            FORMA_TEAM_ID="$APPLE_TEAM_ID" FORMA_HOST="$FORMA_HOST" CURRENT_PROJECT_VERSION="${{ github.run_number }}" | xcbeautify
+            FORMA_TEAM_ID="$APPLE_TEAM_ID" FORMA_HOST="$FORMA_HOST" CURRENT_PROJECT_VERSION="${{ github.run_number }}" CODE_SIGN_IDENTITY="Apple Distribution" | xcbeautify
       - name: Upload to TestFlight
         run: |
           cat > build/ExportOptions.plist <<EOF
