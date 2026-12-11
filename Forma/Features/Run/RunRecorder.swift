@@ -46,6 +46,13 @@ struct RunRecording: Codable, Sendable {
     var stepIndex: Int
     var stepStartKm: Double
     var stepStartT: Double
+    /// One lap per finished workout step (sent with the run for exact step-vs-target analysis). Optional so recordings
+    /// saved by older builds still load.
+    var laps: [RunLapPayload]?
+    /// Live share link (Beacon-style) while it's on, and the last track second already sent.
+    var liveShareId: String?
+    var livePath: String?
+    var liveSentT: Double?
 
     init(kind: RunRecKind, sessionId: String?, now: Date) {
         id = UUID().uuidString.lowercased()
@@ -93,6 +100,9 @@ private enum RunRecEvent {
     case workoutDone
 }
 
+/// Where the current pace sits against the step's target range.
+enum RunPaceBand: Sendable { case slow, onTarget, fast }
+
 @MainActor @Observable
 final class RunRecorder {
     static let run = RunRecorder(kind: .run)
@@ -115,6 +125,14 @@ final class RunRecorder {
     @ObservationIgnored private var watching = false
     @ObservationIgnored private var lastSave = Date.distantPast
     @ObservationIgnored private var lastPaceCue = Date.distantPast
+    @ObservationIgnored private var outOfRangeSince: Date?
+    @ObservationIgnored private var outOfRangeBand: RunPaceBand?
+    @ObservationIgnored private var halfwayCued: Int?
+    @ObservationIgnored private var liveSending = false
+    @ObservationIgnored private var lastLiveSend = Date.distantPast
+    /// The public live link while sharing (shown with ShareLink).
+    private(set) var liveURL: URL?
+    private(set) var liveError: String?
 
     private var maxAccuracy: Double { kind == .run ? 35 : 30 }
     /// Faster than this between two samples is a GPS glitch (m/s): ~43 km/h running, ~90 km/h riding.
@@ -131,6 +149,7 @@ final class RunRecorder {
         manager.activityType = kind == .run ? .fitness : .otherNavigation
         speech.delegate = helper
         rec = Self.load(kind)
+        if let path = rec?.livePath { liveURL = API.shared.url(path) }
         // A recording that was running when the app died comes back paused at the last saved moment.
         if var r = rec, r.status == .running {
             let until = r.savedAt ?? r.resumedAt ?? Date()
@@ -214,17 +233,24 @@ final class RunRecorder {
                                         durationSeconds: max(1, (r.accumulated - r.splitStartT).rounded()),
                                         elevationGainM: ((r.elevationGainM - r.splitStartGain) * 10).rounded() / 10))
         }
+        if r.stepIndex < steps.count, r.accumulated - r.stepStartT >= 1 {
+            r.laps = (r.laps ?? []) + [RunLapPayload(step: r.stepIndex, seconds: Int((r.accumulated - r.stepStartT).rounded()),
+                                                     distanceKm: ((r.distanceKm - r.stepStartKm) * 1000).rounded() / 1000)]
+        }
         r.status = .finished
         r.finishedAt = n
         r.currentSpeedKmh = 0
         rec = r
         persist(force: true)
+        Task { await stopLiveShare() }
         endBackground()
         stopWatching()
         UINotificationFeedbackGenerator().notificationOccurred(.success)
     }
 
     func discard() {
+        if rec?.liveShareId != nil { Task { await stopLiveShare() } }
+        liveURL = nil
         rec = nil
         steps = []
         Self.remove(kind)
@@ -258,6 +284,92 @@ final class RunRecorder {
     var averagePace: Double? {
         guard let r = rec, r.distanceKm > 0.02 else { return nil }
         return elapsed / r.distanceKm
+    }
+
+    /// Lap button: ends the current step now (whatever is left of it) and moves to the next.
+    func skipStep() {
+        guard var r = rec, r.status == .running, r.stepIndex < steps.count else { return }
+        let n = Date()
+        let t = r.elapsed(at: n)
+        r.laps = (r.laps ?? []) + [RunLapPayload(step: r.stepIndex, seconds: max(Int((t - r.stepStartT).rounded()), 1),
+                                                 distanceKm: (max(r.distanceKm - r.stepStartKm, 0) * 1000).rounded() / 1000)]
+        r.stepIndex += 1
+        r.stepStartKm = r.distanceKm
+        r.stepStartT = t
+        rec = r
+        outOfRangeSince = nil
+        persist(force: true)
+        handle([r.stepIndex < steps.count ? .step(index: r.stepIndex) : .workoutDone])
+    }
+
+    /// Current pace against the active step's range (nil without a paced step or a pace yet).
+    var paceBand: RunPaceBand? {
+        guard let s = stepState()?.step, let pace = currentPace, let fast = s.paceFast, let slow = s.paceSlow, fast > 0, slow > 0 else { return nil }
+        if pace > slow + 5 { return .slow }
+        if pace < fast - 5 { return .fast }
+        return .onTarget
+    }
+
+    // MARK: live share
+
+    /// Starts a live share link; points are sent about every 20 s while recording.
+    func startLiveShare(notify friendIds: [String] = []) async {
+        guard var r = rec, r.liveShareId == nil else { return }
+        do {
+            let created = try await API.shared.post("/api/live", RunLiveStartPayload(notifyFriendIds: friendIds.isEmpty ? nil : friendIds, hours: 6),
+                                                    as: RunLiveShareCreated.self)
+            r = rec ?? r
+            r.liveShareId = created.id
+            r.livePath = created.path
+            r.liveSentT = -1
+            rec = r
+            liveURL = created.url
+            liveError = nil
+            persist(force: true)
+            await sendLivePoints(force: true)
+        } catch {
+            liveError = error.localizedDescription
+        }
+    }
+
+    func stopLiveShare() async {
+        guard var r = rec, let id = r.liveShareId else { liveURL = nil; return }
+        await sendLivePoints(force: true)
+        try? await API.shared.post("/api/live/\(id)/end")
+        r = rec ?? r
+        r.liveShareId = nil
+        r.livePath = nil
+        r.liveSentT = nil
+        rec = r
+        liveURL = nil
+        persist(force: true)
+    }
+
+    private func sendLivePoints(force: Bool) async {
+        guard let r = rec, let id = r.liveShareId, !liveSending else { return }
+        let n = Date()
+        if !force && n.timeIntervalSince(lastLiveSend) < 20 { return }
+        let after = r.liveSentT ?? -1
+        let fresh = r.points.filter { $0.t > after }.suffix(500)
+        liveSending = true
+        lastLiveSend = n
+        defer { liveSending = false }
+        do {
+            try await API.shared.post("/api/live/\(id)/points", RunLivePointsPayload(
+                points: fresh.map { [$0.lat, $0.lon, $0.t] }, distanceKm: (r.distanceKm * 100).rounded() / 100,
+                elapsedSeconds: Int(r.elapsed(at: n).rounded())))
+            if let last = fresh.last, var cur = rec, cur.liveShareId == id {
+                cur.liveSentT = last.t
+                rec = cur
+            }
+            liveError = nil
+        } catch let e as APIError where e.code == "live_ended" || e.status == 404 {
+            // Expired or ended elsewhere: stop sending.
+            if var cur = rec { cur.liveShareId = nil; cur.livePath = nil; rec = cur }
+            liveURL = nil
+        } catch {
+            liveError = error.localizedDescription
+        }
     }
 
     // MARK: location
@@ -366,6 +478,8 @@ final class RunRecorder {
             // Carry the overshoot of a distance step into the next so totals stay honest.
             let t = byDistance ? r.elapsed(at: now) : r.stepStartT + (step.durationSeconds ?? 0)
             let km = byDistance ? r.stepStartKm + (step.distanceKm ?? 0) : r.distanceKm
+            r.laps = (r.laps ?? []) + [RunLapPayload(step: r.stepIndex, seconds: max(Int((t - r.stepStartT).rounded()), 1),
+                                                     distanceKm: (max(km - r.stepStartKm, 0) * 1000).rounded() / 1000)]
             r.stepIndex += 1
             r.stepStartKm = km
             r.stepStartT = t
@@ -397,23 +511,46 @@ final class RunRecorder {
         guard var r = rec, r.status == .running else { return }
         let events = Self.advance(&r, steps, n)
         if !events.isEmpty { rec = r; handle(events) }
+        halfwayCue()
         paceCoaching(n)
+        if r.liveShareId != nil { Task { await sendLivePoints(force: false) } }
         persist(force: false)
     }
 
-    /// At most every 45 s, only once the runner has settled into a paced step.
+    /// "Halfway" once per step, for steps long enough to need it (3+ minutes or 800 m+).
+    private func halfwayCue() {
+        guard let state = stepState(), let s = state.step, state.progress >= 0.5, halfwayCued != state.index else { return }
+        let long = (s.durationSeconds ?? 0) >= 180 || (s.distanceKm ?? 0) >= 0.8
+        halfwayCued = state.index
+        guard long else { return }
+        let left = state.byDistance
+            ? (state.remaining < 1 && !RunFmt.imperial ? "\(Int((state.remaining * 1000).rounded())) metres" : "\(RunFmt.dist(state.remaining, 1)) \(RunFmt.imperial ? "miles" : "kilometres")")
+            : spokenDuration(state.remaining)
+        speak("Halfway. \(left) to go.")
+        UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+    }
+
+    /// "Too fast" / "too slow" only after the pace has stayed outside the target range for 20 s, at most every 45 s,
+    /// and only once the runner has settled into a paced step.
     private func paceCoaching(_ n: Date) {
         guard kind == .run, let r = rec, let state = stepState(), let s = state.step, let pace = currentPace,
-              let fast = s.paceFast, let slow = s.paceSlow, s.kind != "stride", s.kind != "hill" else { return }
-        let inStep = r.elapsed(at: n) - r.stepStartT
-        guard inStep >= 30, n.timeIntervalSince(lastPaceCue) >= 45 else { return }
-        if pace > slow + 10 {
-            lastPaceCue = n
-            speak("Pick it up a little.")
-        } else if pace < fast - 8 {
-            lastPaceCue = n
-            speak("Ease off a little.")
+              let fast = s.paceFast, let slow = s.paceSlow, s.kind != "stride", s.kind != "hill" else {
+            outOfRangeSince = nil
+            return
         }
+        let band: RunPaceBand = pace > slow + 10 ? .slow : pace < fast - 8 ? .fast : .onTarget
+        if band == .onTarget || band != outOfRangeBand {
+            outOfRangeBand = band == .onTarget ? nil : band
+            outOfRangeSince = band == .onTarget ? nil : n
+            return
+        }
+        let inStep = r.elapsed(at: n) - r.stepStartT
+        guard inStep >= 30, let since = outOfRangeSince, n.timeIntervalSince(since) >= 20, n.timeIntervalSince(lastPaceCue) >= 45 else { return }
+        lastPaceCue = n
+        outOfRangeSince = n
+        UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        speak(band == .slow ? "Too slow. Pick it up a little. Target \(RunFmt.pace(fast)) to \(RunFmt.pace(slow))."
+                            : "Too fast. Ease off a little. Target \(RunFmt.pace(fast)) to \(RunFmt.pace(slow)).")
     }
 
     // MARK: voice

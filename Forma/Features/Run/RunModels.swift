@@ -155,8 +155,13 @@ struct RunSession: Decodable, Sendable, Identifiable {
     let estimatedSeconds: Double
     let status: String
     let completedRunId: String?
+    /// run, strength or mobility.
+    var category: String? = nil
+    /// Why the coach changed it after the plan was made: easier, unwell, holiday, return, moved, repaced.
+    var adjustment: String? = nil
 
     var stepList: [RunStep] { steps ?? [] }
+    var isRun: Bool { (category ?? "run") == "run" }
 }
 
 struct RunPlanWeek: Decodable, Sendable, Identifiable {
@@ -188,6 +193,11 @@ struct RunPlan: Decodable, Sendable, Identifiable {
     let zones: RunPaceZones?
     let status: String?
     let weeks: [RunPlanWeek]
+    var difficulty: String? = nil
+    var terrain: String? = nil
+    var strengthBlocks: Bool? = nil
+    var longestRunKm: Double? = nil
+    var followsPlanId: String? = nil
 
     var allSessions: [RunSession] { weeks.flatMap(\.sessions) }
 }
@@ -198,6 +208,18 @@ struct RunPlanFitness: Decodable, Sendable {
     let zones: RunPaceZones
     let predictions: [RunPrediction]
     let racePace: Double
+    var goal: RunGoalPrediction? = nil
+}
+
+/// The goal race now and at the end of the plan (a conservative projection on a flat course).
+struct RunGoalPrediction: Decodable, Sendable {
+    let distance: String
+    let distanceKm: Double
+    let nowSeconds: Double
+    let planEndSeconds: Double
+    let planEndVdot: Double
+    let targetSeconds: Double?
+    let note: String
 }
 
 struct RunPlanPreview: Decodable, Sendable {
@@ -218,6 +240,7 @@ struct RunSessionDetail: Decodable, Sendable {
     let session: RunSession
     let zones: RunPaceZones?
     let completedRun: RunCompletedRun?
+    var analysis: RunWorkoutAnalysis? = nil
 }
 
 struct RunPlanReview: Decodable, Sendable {
@@ -328,6 +351,14 @@ struct RunSavePayload: Encodable {
     var splits: [RunSplitPayload]?
     var track: [[Double?]]?
     var gearId: String?
+    /// One lap per flattened workout step the recorder stepped through (exact step-vs-target analysis).
+    var laps: [RunLapPayload]? = nil
+}
+
+struct RunLapPayload: Codable, Sendable {
+    let step: Int
+    let seconds: Int
+    let distanceKm: Double
 }
 
 struct RideSavePayload: Encodable {
@@ -360,6 +391,10 @@ struct RunCreatePlanPayload: Encodable {
     var recentRaceKm: Double?
     var recentRaceSeconds: Int?
     var easyPaceSecondsPerKm: Int?
+    var longestRunKm: Double? = nil
+    var difficulty: String? = nil
+    var terrain: String? = nil
+    var strengthBlocks: Bool = false
 }
 
 // MARK: - Copy (web/src/lib/i18n/en.ts, runPro)
@@ -469,11 +504,16 @@ enum RunCopy {
         case "Custom": "Other race"
         case "GetFaster": "Get faster"
         case "BuildBase": "Build a base"
+        case "RunFurther": "Run further"
+        case "ReturnToRunning": "Path to 5K"
+        case "Maintain": "Maintain fitness"
+        case "Recovery": "Post-race recovery"
         default: g
         }
     }
 
     static func planTitle(_ plan: RunPlan) -> String {
+        if plan.goal == "RunFurther" || plan.goal == "Recovery" || plan.goal == "Maintain" || plan.goal == "ReturnToRunning" { return plan.name }
         let key = plan.goal == "Race" ? plan.goalDistance : plan.goal
         let name = goalName(key)
         return name.isEmpty ? plan.name : "\(name) plan"
@@ -491,6 +531,7 @@ enum RunCopy {
         case "FitImport": "FIT import"
         case "Provider": "Connected app"
         case "Recorded": "Recorded with FORMA"
+        case "AppleHealth": "Apple Health"
         case "Strava": "Strava"
         case "Garmin": "Garmin"
         default: s ?? ""
@@ -762,6 +803,7 @@ enum RunWorkout {
     }
 
     static func title(_ s: RunStep) -> String {
+        if s.kind == "exercise" { return s.notes ?? "Exercise" }
         if s.kind == "run", let z = s.zone {
             return z == "easy" ? "Easy run" : RunCopy.zoneName(z)
         }
@@ -769,6 +811,7 @@ enum RunWorkout {
     }
 
     @MainActor static func amount(_ s: RunStep) -> String {
+        if s.kind == "exercise" { return (s.durationSeconds ?? 0) > 0 ? "\(Int(((s.durationSeconds ?? 0) / 60).rounded())) min" : "" }
         if let d = s.distanceKm, d > 0 {
             if d < 1 && !RunFmt.imperial { return "\(Int((d * 1000).rounded())) m" }
             let whole = d.truncatingRemainder(dividingBy: 1) == 0 && !RunFmt.imperial
@@ -780,6 +823,7 @@ enum RunWorkout {
     }
 
     @MainActor static func target(_ s: RunStep, treadmill: Bool = false) -> String {
+        if s.kind == "exercise" { return s.intensity ?? "" }
         if s.kind == "hill" { return "hard uphill" }
         guard let f = s.paceFast, let sl = s.paceSlow, f > 0, sl > 0 else { return s.kind == "recovery" ? "easy jog" : "by feel" }
         if treadmill { return "\(RunFmt.speed(secondsPerKm: sl))–\(RunFmt.speed(secondsPerKm: f)) \(RunFmt.speedUnit)" }

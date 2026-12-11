@@ -97,6 +97,11 @@ struct MoreFeedItem: Decodable, Sendable, Hashable {
     let title: String
     let detail: String
     let at: Date?
+    /// Runs: the run id plus kudos / comment counts (friends' Strava runs never appear).
+    var itemId: String? = nil
+    var kudos: Int? = nil
+    var comments: Int? = nil
+    var kudoed: Bool? = nil
 }
 
 struct MoreSharedPr: Decodable, Sendable, Hashable {
