@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 /// More → Connections: Strava (and Garmin through Strava), plus Garmin .FIT file import. Port of web /more/connections.
 struct MoreConnectionsView: View {
     @State private var status = Resource<MoreIntegrations>("/api/integrations/")
+    @State private var garmin = Resource<GarminStatus>("/api/garmin/status")
     @State private var confirmDisconnect = false
     @State private var connecting = false
     @State private var syncRequested = false
@@ -96,8 +97,15 @@ struct MoreConnectionsView: View {
                         Text(step).font(.subheadline)
                     }
                 }
+                if garmin.value?.available == true {
+                    NavigationLink { GarminConnectView() } label: {
+                        LabeledContent("Garmin Connect Personal API", value: garmin.value?.state ?? String(localized: "Connect"))
+                    }
+                }
             } footer: {
-                Text("A direct Garmin connection is on the way once Garmin approves FORMA's developer access.")
+                if garmin.value?.available != true {
+                    Text("A direct Garmin connection is on the way once Garmin approves FORMA's developer access.")
+                }
             }
 
             Section {
@@ -123,6 +131,7 @@ struct MoreConnectionsView: View {
         .navigationTitle("Connections")
         // Poll quickly while a sync runs so the count and "last synced" update.
         .live(status, every: 30)
+        .live(garmin, every: 120)
         .task(id: status.value?.strava.syncing ?? false) {
             guard status.value?.strava.syncing == true else { return }
             while !Task.isCancelled && status.value?.strava.syncing == true {

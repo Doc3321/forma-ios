@@ -14,6 +14,7 @@ struct RunHomeView: View {
     @State private var plan = Resource<RunPlan?>("/api/coach/plans/active")
     @State private var runs = Resource<[RunActivity]>("/api/runs/?page=1&pageSize=20")
     @State private var weekly = Resource<[RunWeek]>("/api/runs/weekly?weeks=8")
+    @State private var garmin = Resource<GarminStatus>("/api/garmin/status")
     @State private var recorder = RunRecorder.run
     @State private var record: RunRecordTarget?
     @State private var importing = false
@@ -56,6 +57,7 @@ struct RunHomeView: View {
             await plan.load()
             await runs.load()
             await weekly.load()
+            await garmin.load()
         }
         .fullScreenCover(item: $record) { t in RunRecordView(sessionId: t.sessionId) }
         .fileImporter(isPresented: $importing, allowedContentTypes: Self.importTypes) { result in
@@ -221,6 +223,10 @@ struct RunHomeView: View {
 
     private var shortcuts: some View {
         VStack(spacing: 0) {
+            if garmin.value?.available == true {
+                NavigationLink { CoachView() } label: { shortcutRow("heart.text.square.fill", CoachStyle.accent, String(localized: "Personal coach"), String(localized: "Readiness, goals and insights from your Garmin")) }
+                Divider().padding(.leading, 58)
+            }
             if let p = activePlan {
                 NavigationLink { RunCoachView() } label: { shortcutRow("calendar", RunColors.purple, "Your plan", RunCopy.planTitle(p)) }
                 Divider().padding(.leading, 58)
