@@ -10,8 +10,7 @@ struct RunCoachNewView: View {
     private static let weekOrder = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
     private static let planLengths = [6, 8, 10, 12, 16, 20]
     private static let abilityDistances: [(key: String, km: Double)] = [("FiveK", 5), ("TenK", 10), ("HalfMarathon", 21.0975), ("Marathon", 42.195)]
-    private static let goals = ["FiveK", "TenK", "HalfMarathon", "Marathon", "Custom", "GetFaster", "RunFurther", "BuildBase", "ReturnToRunning", "Maintain"]
-    private static let nonRaceGoals: Set<String> = ["GetFaster", "BuildBase", "RunFurther", "ReturnToRunning", "Maintain"]
+    private static let goals = ["FiveK", "TenK", "HalfMarathon", "Marathon", "Custom", "GetFaster", "BuildBase"]
 
     @Environment(\.dismiss) private var dismiss
     @State private var active = Resource<RunPlan?>("/api/coach/plans/active")
@@ -19,11 +18,6 @@ struct RunCoachNewView: View {
     @State private var goal = "TenK"
     @State private var fasterAt = "FiveK"
     @State private var customDistance = ""
-    @State private var furtherDistance = ""
-    @State private var longestRun = ""
-    @State private var difficulty = "standard"
-    @State private var terrain = "flat"
-    @State private var strengthBlocks = false
     @State private var hasRaceDate = true
     @State private var raceDate = Calendar.current.date(byAdding: .day, value: 70, to: Date()) ?? Date()
     @State private var planWeeks = 10
@@ -41,7 +35,7 @@ struct RunCoachNewView: View {
     @State private var error: String?
     @State private var busy = false
 
-    private var isRaceGoal: Bool { !Self.nonRaceGoals.contains(goal) }
+    private var isRaceGoal: Bool { goal != "GetFaster" && goal != "BuildBase" }
 
     var body: some View {
         ScrollView {
@@ -108,11 +102,6 @@ struct RunCoachNewView: View {
             }
             if goal == "Custom" {
                 field("Race distance (\(RunFmt.distUnit))", text: $customDistance, prompt: "15", keyboard: .decimalPad)
-                Text("Race plans go up to 50 km.").font(.footnote).foregroundStyle(.secondary)
-            }
-            if goal == "RunFurther" {
-                field("Distance to build up to (\(RunFmt.distUnit))", text: $furtherDistance, prompt: "15", keyboard: .decimalPad)
-                Text("Between 5 and 42 km. Your long run grows safely towards it.").font(.footnote).foregroundStyle(.secondary)
             }
         }
     }
@@ -190,25 +179,6 @@ struct RunCoachNewView: View {
                    symbol: "2.circle.fill", color: Theme.run) { experience = "Intermediate" }
             option(selected: experience == "Advanced", title: "Experienced", detail: "Years of consistent training and structured workouts.",
                    symbol: "3.circle.fill", color: RunColors.purple) { experience = "Advanced" }
-            field("Longest run in the last month (\(RunFmt.distUnit))", text: $longestRun, prompt: "8", keyboard: .decimalPad)
-            Text("Optional. Long runs start from here and grow gradually.").font(.footnote).foregroundStyle(.secondary)
-            Text("How hard should the plan push?").font(.subheadline.weight(.semibold)).padding(.top, 4)
-            Picker("Difficulty", selection: $difficulty) {
-                Text("Easier").tag("easier")
-                Text("Standard").tag("standard")
-                Text("Harder").tag("harder")
-            }
-            .pickerStyle(.segmented)
-            Text(difficulty == "easier" ? "Slower build-up and one hard session a week." : difficulty == "harder" ? "More volume, within safe limits." : "A balanced build-up.")
-                .font(.footnote).foregroundStyle(.secondary)
-            Text("Where do you usually run?").font(.subheadline.weight(.semibold)).padding(.top, 4)
-            Picker("Terrain", selection: $terrain) {
-                Text("Flat").tag("flat")
-                Text("Rolling").tag("rolling")
-                Text("Hilly").tag("hilly")
-            }
-            .pickerStyle(.segmented)
-            Text("Hilly routes get a little more room on easy paces.").font(.footnote).foregroundStyle(.secondary)
         }
     }
 
@@ -230,13 +200,6 @@ struct RunCoachNewView: View {
                 }
             }
             dayToggles(title: "Strength days", hint: "Optional. Hard runs avoid these days.", selection: $strengthDays, tint: Theme.strength)
-            Toggle(isOn: $strengthBlocks) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Add runner strength & mobility")
-                    Text("Short bodyweight sessions in your plan, kept away from hard runs.").font(.footnote).foregroundStyle(.secondary)
-                }
-            }
-            .tint(Theme.strength)
         }
     }
 
@@ -320,9 +283,6 @@ struct RunCoachNewView: View {
         case "Marathon": "42.2 km · 26.2 miles"
         case "Custom": "Any distance"
         case "GetFaster": "Improve your 5K or 10K"
-        case "RunFurther": "Build up to a distance, no race"
-        case "ReturnToRunning": "Walk-run your way to 5K"
-        case "Maintain": "Keep your fitness ticking over"
         default: "Run more, comfortably"
         }
     }
@@ -332,9 +292,6 @@ struct RunCoachNewView: View {
         case "Custom": "mountain.2.fill"
         case "GetFaster": "bolt.fill"
         case "BuildBase": "leaf.fill"
-        case "RunFurther": "arrow.up.right"
-        case "ReturnToRunning": "figure.walk"
-        case "Maintain": "equal.circle.fill"
         default: "flag.fill"
         }
     }
@@ -347,9 +304,6 @@ struct RunCoachNewView: View {
         case "Marathon": Color(light: 0xbf5af2, dark: 0xda8fff)
         case "Custom": Color(light: 0x8e8e93, dark: 0x98989d)
         case "GetFaster": RunColors.pink
-        case "RunFurther": Color(light: 0xff9f0a, dark: 0xffb340)
-        case "ReturnToRunning": Color(light: 0x30b0c7, dark: 0x40c8e0)
-        case "Maintain": Color(light: 0x8e8e93, dark: 0x98989d)
         default: RunColors.green
         }
     }
@@ -359,22 +313,13 @@ struct RunCoachNewView: View {
     private func validate() -> String? {
         switch step {
         case .goal:
-            if goal == "Custom" {
-                let km = RunFmt.number(customDistance).map { RunFmt.fromUnit($0) } ?? 0
-                if !(km >= 3 && km <= 50) { return "Race plans cover 3 to 50 km." }
-            }
-            if goal == "RunFurther" {
-                let km = RunFmt.number(furtherDistance).map { RunFmt.fromUnit($0) } ?? 0
-                if !(km >= 5 && km <= 42.2) { return "Pick a distance from 5 to 42 km." }
-            }
+            if goal == "Custom" && !((RunFmt.number(customDistance) ?? 0) > 0) { return "Enter a distance." }
         case .when:
             if isRaceGoal && !targetTime.trimmed.isEmpty && RunFmt.parseDuration(targetTime) == nil { return "Enter a time like 45:00 or 1:05:30." }
         case .ability:
             if abilityMode == "race" && !abilityTime.trimmed.isEmpty && RunFmt.parseDuration(abilityTime) == nil { return "Enter a time like 45:00 or 1:05:30." }
             if abilityMode == "easy" && !easyPace.trimmed.isEmpty && RunFmt.parsePace(easyPace) == nil { return "Enter a pace like 6:30." }
             if !weeklyDistance.trimmed.isEmpty && !((RunFmt.number(weeklyDistance) ?? -1) >= 0) { return "Enter a distance." }
-        case .experience:
-            if !longestRun.trimmed.isEmpty && !((RunFmt.number(longestRun) ?? -1) >= 0) { return "Enter a distance." }
         case .schedule:
             if runningDays.count < 2 { return "Pick at least two running days." }
         default: break
@@ -384,9 +329,7 @@ struct RunCoachNewView: View {
 
     private func payload() -> RunCreatePlanPayload {
         let planGoal = isRaceGoal ? "Race" : goal
-        let goalDistance = goal == "GetFaster" ? fasterAt : goal == "RunFurther" ? "Custom" : (isRaceGoal ? goal : "TenK")
-        let further = RunFmt.number(furtherDistance).map { RunFmt.fromUnit($0) }
-        let longest = RunFmt.number(longestRun).map { (RunFmt.fromUnit($0) * 10).rounded() / 10 }
+        let goalDistance = goal == "GetFaster" ? fasterAt : (isRaceGoal ? goal : "TenK")
         let abilityKm = Self.abilityDistances.first(where: { $0.key == abilityDistance })?.km ?? 5
         let raceSeconds = abilityMode == "race" ? RunFmt.parseDuration(abilityTime) : nil
         let easy = abilityMode == "easy" ? RunFmt.parsePace(easyPace) : nil
@@ -396,7 +339,7 @@ struct RunCoachNewView: View {
         return RunCreatePlanPayload(
             goal: planGoal,
             goalDistance: goalDistance,
-            goalDistanceKm: goal == "Custom" ? custom : goal == "RunFurther" ? further : nil,
+            goalDistanceKm: goal == "Custom" ? custom : nil,
             raceDate: isRaceGoal && hasRaceDate ? DateOnly.string(raceDate) : nil,
             planWeeks: isRaceGoal && hasRaceDate ? nil : planWeeks,
             targetTimeSeconds: isRaceGoal && !targetTime.trimmed.isEmpty ? RunFmt.parseDuration(targetTime) : nil,
@@ -409,11 +352,7 @@ struct RunCoachNewView: View {
             recentRaceKm: raceSeconds != nil ? abilityKm : nil,
             recentRaceSeconds: raceSeconds,
             // Easy pace is typed per unit; the API wants seconds per km.
-            easyPaceSecondsPerKm: easy.map { Int((RunFmt.imperial ? Double($0) / RunFmt.kmPerMile : Double($0)).rounded()) },
-            longestRunKm: longest,
-            difficulty: difficulty,
-            terrain: terrain,
-            strengthBlocks: strengthBlocks)
+            easyPaceSecondsPerKm: easy.map { Int((RunFmt.imperial ? Double($0) / RunFmt.kmPerMile : Double($0)).rounded()) })
     }
 
     private func next() async {
@@ -469,7 +408,7 @@ struct RunPlanPreviewView: View {
         let peak = plan.weeks.map(\.plannedKm).max() ?? 0
         let longest = plan.allSessions.filter { $0.type != "Race" }.map(\.targetDistanceKm).max() ?? 0
         let perWeek = Int((Double(plan.allSessions.count) / Double(max(plan.weeks.count, 1))).rounded())
-        let prediction: RunPrediction? = plan.goal != "Race" && plan.goal != "GetFaster"
+        let prediction: RunPrediction? = plan.goal == "BuildBase"
             ? (fitness.predictions.count > 1 ? fitness.predictions[1] : nil)
             : fitness.predictions.first(where: { abs($0.distanceKm - plan.goalDistanceKm) < 0.1 })
         VStack(alignment: .leading, spacing: 18) {
@@ -521,18 +460,9 @@ struct RunPlanPreviewView: View {
                     if let p = prediction {
                         RunMetric(label: "Today you could run", value: Durations.clock(p.seconds), unit: p.distance)
                     }
-                    if plan.goal == "Race" || plan.goal == "GetFaster" {
+                    if plan.goal != "BuildBase" {
                         RunMetric(label: "Goal pace", value: RunFmt.pace(fitness.racePace), unit: RunFmt.paceUnit)
                     }
-                }
-                if let g = fitness.goal {
-                    Divider()
-                    HStack(alignment: .top) {
-                        RunMetric(label: "\(g.distance) today", value: Durations.clock(g.nowSeconds))
-                        RunMetric(label: "At the end of the plan", value: Durations.clock(g.planEndSeconds), color: RunColors.green)
-                        if let t = g.targetSeconds { RunMetric(label: "Your goal", value: Durations.clock(t)) }
-                    }
-                    Text(g.note).font(.caption).foregroundStyle(.secondary)
                 }
             }
 

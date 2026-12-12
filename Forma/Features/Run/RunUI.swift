@@ -122,7 +122,7 @@ struct RunStepRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(RunWorkout.title(step)).font(.subheadline.weight(.medium))
                 Text(RunWorkout.target(step, treadmill: treadmill)).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
-                if step.kind != "exercise", let n = step.notes, !n.isEmpty { Text(n).font(.caption).foregroundStyle(.secondary) }
+                if let n = step.notes, !n.isEmpty { Text(n).font(.caption).foregroundStyle(.secondary) }
             }
             Spacer()
             Text(RunWorkout.amount(step)).font(.subheadline.weight(.semibold).monospacedDigit())
@@ -167,7 +167,7 @@ struct RunSessionCard: View {
     let session: RunSession
 
     var body: some View {
-        let color = session.isRun ? RunColors.type(session.type) : Theme.strength
+        let color = RunColors.type(session.type)
         let today = session.date == DateOnly.today
         let done = session.status == "Completed"
         let skipped = session.status == "Skipped"
@@ -183,13 +183,11 @@ struct RunSessionCard: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
                     if session.type == "Race" { Image(systemName: "flag.fill").foregroundStyle(color).font(.footnote) }
-                    if !session.isRun { Image(systemName: session.category == "mobility" ? "figure.flexibility" : "dumbbell.fill").foregroundStyle(color).font(.footnote) }
-                    Text(session.isRun ? RunCopy.sessionTitle(workout: session.workout, title: session.title) : session.title)
+                    Text(RunCopy.sessionTitle(workout: session.workout, title: session.title))
                         .font(.headline).lineLimit(1).strikethrough(skipped)
-                    if let a = session.adjustment { StatusPill(text: RunCopy2.adjustment(a), color: RunColors.purple) }
                 }
                 Text(subtitle).font(.footnote.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
-                if session.isRun && !session.stepList.isEmpty { RunStepBar(steps: session.stepList, height: 22) }
+                if !session.stepList.isEmpty { RunStepBar(steps: session.stepList, height: 22) }
             }
             .opacity(skipped ? 0.55 : 1)
             Spacer(minLength: 0)
@@ -203,10 +201,6 @@ struct RunSessionCard: View {
     }
 
     @MainActor private var subtitle: String {
-        if !session.isRun {
-            let n = session.stepList.count
-            return "\(RunCopy2.strengthTitle(session.category ?? "strength")) · \(n) exercise\(n == 1 ? "" : "s")"
-        }
         var s = "\(RunFmt.dist(session.targetDistanceKm, 1)) \(RunFmt.distUnit)"
         if session.estimatedSeconds > 0 { s += " · \(RunFmt.shortDuration(session.estimatedSeconds))" }
         return s + " · \(RunCopy.typeName(session.type))"

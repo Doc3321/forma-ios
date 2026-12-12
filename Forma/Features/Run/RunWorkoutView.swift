@@ -55,8 +55,7 @@ struct RunWorkoutView: View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Week \(s.weekNumber) · \(s.block) · \(dayLabel(s.date))").font(.subheadline.weight(.semibold)).foregroundStyle(color)
-                Text(s.isRun ? RunCopy.sessionTitle(workout: s.workout, title: s.title) : s.title).font(.largeTitle.weight(.bold))
-                if let a = s.adjustment { StatusPill(text: RunCopy2.adjustment(a), color: RunColors.purple) }
+                Text(RunCopy.sessionTitle(workout: s.workout, title: s.title)).font(.largeTitle.weight(.bold))
                 Text(s.workout.flatMap { RunCopy.workoutDescs[$0] } ?? s.description ?? "").font(.subheadline).foregroundStyle(.secondary)
             }
             .padding(.top, 8)
@@ -102,8 +101,6 @@ struct RunWorkoutView: View {
                 .buttonStyle(.plain)
             }
 
-            if let a = d.analysis { RunAnalysisCard(analysis: a, treadmill: treadmill) }
-
             if s.status == "Skipped" {
                 Card {
                     HStack {
@@ -117,12 +114,11 @@ struct RunWorkoutView: View {
                 }
             }
 
-            if s.status == "Planned" && s.isRun {
+            if s.status == "Planned" {
                 Button { record = RunRecordTarget(sessionId: s.id) } label: {
                     Label("Start guided run", systemImage: "play.fill").font(.headline).frame(maxWidth: .infinity, minHeight: 40)
                 }
                 .buttonStyle(.glassProminent).tint(Theme.run)
-                RunSendToWatch(session: s)
 
                 VStack(spacing: 0) {
                     actionRow("checkmark.circle.fill", RunColors.green, "Mark as done") { linking = true }
@@ -132,16 +128,6 @@ struct RunWorkoutView: View {
                         Divider().padding(.leading, 58)
                         actionRow("leaf.fill", Color(light: 0x30b0c7, dark: 0x40c8e0), "Swap for easy run") { confirmEasier = true }
                     }
-                    Divider().padding(.leading, 58)
-                    actionRow("forward.end.fill", .secondary, "Skip") {
-                        Task { await Toaster.shared.run("Skipped") { try await API.shared.post("/api/coach/sessions/\(s.id)/skip") } }
-                    }
-                }
-                .background(.background.secondary, in: .rect(cornerRadius: 22, style: .continuous))
-            }
-            if s.status == "Planned" && !s.isRun {
-                VStack(spacing: 0) {
-                    actionRow("calendar.badge.clock", Theme.run, "Move") { moving = true }
                     Divider().padding(.leading, 58)
                     actionRow("forward.end.fill", .secondary, "Skip") {
                         Task { await Toaster.shared.run("Skipped") { try await API.shared.post("/api/coach/sessions/\(s.id)/skip") } }

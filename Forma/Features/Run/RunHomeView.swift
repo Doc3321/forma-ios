@@ -227,12 +227,6 @@ struct RunHomeView: View {
             }
             NavigationLink { RunProgressView() } label: { shortcutRow("chart.bar.fill", Color(light: 0xff9f0a, dark: 0xff9f0a), "Progress", nil) }
             Divider().padding(.leading, 58)
-            NavigationLink { RunTrainingLogView() } label: { shortcutRow("calendar.day.timeline.left", RunColors.green, "Training log", "Calendar, totals and goals") }
-            Divider().padding(.leading, 58)
-            NavigationLink { RunSegmentsView() } label: { shortcutRow("point.topleft.down.to.point.bottomright.curvepath", RunColors.pink, "Segments", "Your stretches and friends' times") }
-            Divider().padding(.leading, 58)
-            NavigationLink { RunRoutesView() } label: { shortcutRow("map.fill", Theme.run, "Routes", "Build, save and send to your watch") }
-            Divider().padding(.leading, 58)
             NavigationLink { RunLogView(editing: nil) } label: { shortcutRow("square.and.pencil", Color(light: 0x30b0c7, dark: 0x40c8e0), "Log manually", nil) }
             Divider().padding(.leading, 58)
             Button { importing = true } label: {

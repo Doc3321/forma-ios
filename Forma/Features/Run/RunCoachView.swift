@@ -55,13 +55,11 @@ private struct RunPlanBody: View {
                     Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
                 }
                 progressCard(current: current)
-                RunPaceSuggestionCard(planId: plan.id)
                 if !plan.weeks.isEmpty {
                     weekPicker(selected: sel, current: current)
                     weekBody(plan.weeks[sel], index: sel)
                 }
                 volumeChart(selected: sel)
-                RunPlanAdaptations(plan: plan)
                 tools
                 Label(RunCopy.safetyNote, systemImage: "checkmark.shield").font(.footnote).foregroundStyle(.secondary)
                 Button(role: .destructive) { confirmEnd = true } label: { Text("End plan").frame(maxWidth: .infinity) }
@@ -89,8 +87,6 @@ private struct RunPlanBody: View {
         var parts = [RunCopy.goalName(plan.goal == "Race" ? plan.goalDistance : plan.goal)]
         if let d = plan.raceDate { parts.append(RunFmt.day(d, .dateTime.day().month(.abbreviated).year())) }
         if let t = plan.targetTimeSeconds { parts.append(Durations.clock(t)) }
-        if let d = plan.difficulty, d != "standard" { parts.append(RunCopy2.difficulty(d)) }
-        if let t = plan.terrain, t != "flat" { parts.append(RunCopy2.terrain(t)) }
         return parts.joined(separator: " · ")
     }
 

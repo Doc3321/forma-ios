@@ -14,7 +14,6 @@ struct RunRecordView: View {
     @State private var confirmFinish = false
     @State private var confirmDiscard = false
     @State private var showMap = false
-    @State private var shareLive = false
 
     private var effectiveSessionId: String? { recorder.rec?.sessionId ?? (recorder.rec == nil ? sessionId : nil) }
     private var title: String {
@@ -96,11 +95,6 @@ struct RunRecordView: View {
                 .disabled(recorder.gps == .denied)
                 .opacity(recorder.gps == .denied ? 0.3 : 1)
                 .accessibilityIdentifier("run.record.start")
-                Toggle(isOn: $shareLive) {
-                    Label("Share live location", systemImage: "dot.radiowaves.left.and.right")
-                }
-                .tint(RunColors.green)
-                .padding(.horizontal, 32)
                 Text("Keeps recording with the screen locked. Voice cues tell you each split and step.")
                     .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 32)
             }
@@ -120,7 +114,6 @@ struct RunRecordView: View {
             }
             countdown = nil
             recorder.start(sessionId: session?.session.id ?? sessionId)
-            if shareLive { await recorder.startLiveShare() }
         }
     }
 
@@ -139,7 +132,6 @@ struct RunRecordView: View {
                 RunVoiceButton(recorder: recorder)
             }
             if let s = state { stepCard(s) }
-            liveShareRow
             if showMap {
                 RunLiveMap(points: rec.points).frame(height: 180).clipShape(.rect(cornerRadius: 22, style: .continuous))
             }
@@ -205,9 +197,6 @@ struct RunRecordView: View {
                         }
                     }
                     ProgressBar(value: s.progress, total: 1, tint: RunWorkout.color(step)).frame(height: 6)
-                    if let f = step.paceFast, let sl = step.paceSlow, f > 0, sl > 0, step.kind != "hill" {
-                        RunPaceGauge(pace: recorder.currentPace, fast: f, slow: sl, band: recorder.paceBand)
-                    }
                     RunStepBar(steps: recorder.steps, activeIndex: s.index, height: 30)
                 }
                 .padding(14)
@@ -221,24 +210,6 @@ struct RunRecordView: View {
                     .padding(14)
                     .background(Color.white.opacity(0.08), in: .rect(cornerRadius: 22, style: .continuous))
             }
-        }
-    }
-
-    @ViewBuilder private var liveShareRow: some View {
-        if let url = recorder.liveURL {
-            HStack(spacing: 10) {
-                Image(systemName: "dot.radiowaves.left.and.right").foregroundStyle(RunColors.green).symbolEffect(.pulse)
-                Text("Sharing live").font(.footnote.weight(.semibold))
-                Spacer()
-                ShareLink(item: url, subject: Text("Follow my run"), message: Text("Follow my run live")) {
-                    Label("Link", systemImage: "square.and.arrow.up").font(.footnote.weight(.semibold))
-                }
-                Button { Task { await recorder.stopLiveShare() } } label: { Text("Stop").font(.footnote.weight(.semibold)) }
-            }
-            .padding(.horizontal, 14).padding(.vertical, 8)
-            .background(Color.white.opacity(0.08), in: .capsule)
-        } else if let e = recorder.liveError {
-            Text(e).font(.caption).foregroundStyle(Theme.urgent)
         }
     }
 
@@ -268,9 +239,6 @@ struct RunRecordView: View {
                 roundButton("play.fill", "Resume", RunColors.green, size: 96, solid: true) { recorder.resume() }
             } else {
                 roundButton("pause.fill", "Pause", RunColors.yellow, size: 96, solid: true) { recorder.pause() }
-                if let st = recorder.stepState(), !st.done, st.step != nil {
-                    roundButton("forward.end.fill", "Lap", .white, size: 64, solid: false) { recorder.skipStep() }
-                }
             }
         }
     }
@@ -424,8 +392,7 @@ private struct RunRecordSummary: View {
             splits: rec.splits.isEmpty ? nil : rec.splits.map {
                 RunSplitPayload(distanceKm: $0.distanceKm, durationSeconds: max(Int($0.durationSeconds.rounded()), 1), avgHeartRate: nil, elevationGainM: $0.elevationGainM)
             },
-            track: rec.trackPayload, gearId: nil,
-            laps: (rec.laps ?? []).isEmpty ? nil : rec.laps)
+            track: rec.trackPayload, gearId: nil)
         do {
             // POST is idempotent on the recording id (a retried save returns 204), so a flaky network can't duplicate it.
             try await API.shared.post("/api/runs/", payload)
@@ -509,51 +476,5 @@ struct RunLiveMap: View {
         }
         .mapStyle(.standard(elevation: .flat, pointsOfInterest: .excludingAll))
         .mapControls { MapUserLocationButton() }
-    }
-}
-
-/// Where the current pace sits in the step's target range: a bar from slower (left) to faster (right).
-struct RunPaceGauge: View {
-    let pace: Double?
-    let fast: Double
-    let slow: Double
-    let band: RunPaceBand?
-
-    var body: some View {
-        // Window: the range plus half its width (min 15 s) either side.
-        let pad = max((slow - fast) / 2, 15)
-        let lo = fast - pad, hi = slow + pad
-        let pos = pace.map { min(max((hi - $0) / (hi - lo), 0), 1) }
-        let color: Color = switch band {
-        case .onTarget: RunColors.green
-        case .fast: Color(light: 0xff9f0a, dark: 0xff9f0a)
-        case .slow: Color(light: 0x0a84ff, dark: 0x409cff)
-        case nil: .secondary
-        }
-        VStack(spacing: 3) {
-            GeometryReader { g in
-                let w = g.size.width
-                let start = (hi - slow) / (hi - lo) * w
-                let end = (hi - fast) / (hi - lo) * w
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.12))
-                    Capsule().fill(RunColors.green.opacity(0.35)).frame(width: max(end - start, 4)).offset(x: start)
-                    if let p = pos {
-                        Circle().fill(color).frame(width: 14, height: 14).offset(x: p * w - 7)
-                    }
-                }
-            }
-            .frame(height: 14)
-            HStack {
-                Text("Slower").font(.caption2).foregroundStyle(.secondary)
-                Spacer()
-                Text(band == .onTarget ? "On target" : band == .fast ? "Too fast" : band == .slow ? "Too slow" : "Finding pace")
-                    .font(.caption.weight(.semibold)).foregroundStyle(color)
-                Spacer()
-                Text("Faster").font(.caption2).foregroundStyle(.secondary)
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(band == .onTarget ? "Pace on target" : band == .fast ? "Pace too fast" : band == .slow ? "Pace too slow" : "Finding pace")
     }
 }
