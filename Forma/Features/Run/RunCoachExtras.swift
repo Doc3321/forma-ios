@@ -1,5 +1,6 @@
 import SwiftUI
 #if canImport(WorkoutKit)
+import HealthKit
 import WorkoutKit
 #endif
 

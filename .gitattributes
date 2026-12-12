@@ -1,0 +1,2 @@
+# Shell scripts run on the macOS build runner: keep LF even in a Windows checkout (publish tars the working tree).
+*.sh text eol=lf
