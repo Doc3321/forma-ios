@@ -105,11 +105,23 @@ struct CoachView: View {
 
     @State private var status = Resource<GarminStatus>("/api/garmin/status")
     @State private var tab: Tab = .today
+    @State private var chatOpen = false
+    @State private var onboarding = false
+    @AppStorage("coach.onboardingSkipped") private var onboardingSkipped = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 if let s = status.value {
+                    if s.available {
+                        Button { chatOpen = true } label: {
+                            Label("Ask coach", systemImage: "bubble.left.and.text.bubble.right.fill").font(.headline)
+                                .frame(maxWidth: .infinity).padding(.vertical, 4)
+                        }
+                        .buttonStyle(.glassProminent)
+                        .tint(CoachStyle.accent)
+                        .accessibilityIdentifier("coach.ask")
+                    }
                     if !s.available {
                         Text("The personal coach is available to this server's owner only.").foregroundStyle(.secondary)
                     } else if !s.connected && s.nightsStored == 0 {
@@ -143,6 +155,21 @@ struct CoachView: View {
                 NavigationLink { GarminConnectView() } label: { Image(systemName: "applewatch") }
                     .accessibilityLabel("Garmin")
             }
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    NavigationLink { CoachSettingsView() } label: { Label("Coach settings", systemImage: "gearshape") }
+                    NavigationLink { CustomWorkoutsView() } label: { Label("Workout builder", systemImage: "square.stack.3d.up") }
+                    Button { onboarding = true } label: { Label("Setup questions", systemImage: "sparkles") }
+                } label: { Image(systemName: "slider.horizontal.3") }
+                .accessibilityLabel(Text("Coach options"))
+            }
+        }
+        .sheet(isPresented: $chatOpen) { CoachChatView() }
+        .sheet(isPresented: $onboarding) { CoachOnboardingView {} }
+        // The 8-question setup, once, until answered (or put off with "Later").
+        .task {
+            guard !onboardingSkipped else { return }
+            if let s = try? await CoachAPI.settings(), !s.onboarded { onboarding = true }
         }
         .live(status, every: (status.value?.backfilling ?? false) || (status.value?.syncRequested ?? false) ? 5 : 60)
     }

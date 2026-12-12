@@ -12,6 +12,7 @@ struct MoreView: View {
     @State private var confirmSignOut = false
     @State private var signingOut = false
     @State private var enablingHealth = false
+    @State private var coach = CoachAvailability.shared
 
     var body: some View {
         List {
@@ -75,6 +76,9 @@ struct MoreView: View {
             Section("Settings") {
                 NavigationLink { MoreProfileView() } label: { MoreIconRow(title: "Profile & goals", symbol: "person.crop.circle", tint: Theme.accent) }
                 NavigationLink { MoreTrainingPrefsView() } label: { MoreIconRow(title: "Training suggestions", symbol: "chart.line.uptrend.xyaxis", tint: Theme.strength) }
+                if coach.available {
+                    NavigationLink { CoachSettingsView() } label: { MoreIconRow(title: "Coach", symbol: "bubble.left.and.text.bubble.right.fill", tint: CoachStyle.accent) }
+                }
                 NavigationLink { MoreSharingView() } label: { MoreIconRow(title: "Sharing with friends", symbol: "hand.raised.fill", tint: Theme.ride) }
                 NavigationLink { MoreSecurityView() } label: { MoreIconRow(title: "Password & passkeys", symbol: "key.fill", tint: .gray) }
                 NavigationLink { MoreJarvisView() } label: { MoreIconRow(title: "Connect to Jarvis", symbol: "cpu", tint: Theme.accent) }
@@ -98,6 +102,7 @@ struct MoreView: View {
             await profile.load()
             await access.load()
             await requests.load()
+            await coach.check()
         }
         .confirmationDialog("Sign out of FORMA?", isPresented: $confirmSignOut, titleVisibility: .visible) {
             Button("Sign out", role: .destructive) { signOut() }

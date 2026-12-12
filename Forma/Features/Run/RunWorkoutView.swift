@@ -31,6 +31,13 @@ struct RunWorkoutView: View {
         .background(Color(.systemGroupedBackground))
         .navigationTitle("Workout")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let s = detail.value?.session {
+                ToolbarItem(placement: .topBarTrailing) {
+                    CoachAskButton(context: CoachChatContext(sessionId: s.id, label: "\(dayLabel(s.date)) · \(s.isRun ? RunCopy.sessionTitle(workout: s.workout, title: s.title) : s.title)"))
+                }
+            }
+        }
         .live(detail, every: 60)
         .fullScreenCover(item: $record) { t in RunRecordView(sessionId: t.sessionId) }
         .sheet(isPresented: $moving) {

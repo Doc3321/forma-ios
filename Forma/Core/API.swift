@@ -257,7 +257,7 @@ enum DemoFixtures {
     /// "GET /api/foo" → JSON. Longest matching prefix wins. Features add entries in `DemoFixtures+<Feature>.swift`.
     static var routes: [String: String] {
         var all: [String: String] = core
-        for table in [today, train, food, run, hoops, more] { all.merge(table) { a, _ in a } }
+        for table in [today, train, food, run, hoops, more, coach] { all.merge(table) { a, _ in a } }
         return all
     }
 

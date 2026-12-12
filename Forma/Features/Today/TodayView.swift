@@ -116,6 +116,9 @@ struct TodayView: View {
         .navigationTitle(greeting)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
+                CoachAskButton()
+            }
+            ToolbarItem(placement: .topBarTrailing) {
                 NavigationLink { TodayNotificationsView() } label: {
                     Image(systemName: "bell")
                         .overlay(alignment: .topTrailing) {

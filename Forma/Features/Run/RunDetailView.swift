@@ -32,6 +32,10 @@ struct RunDetailView: View {
         .toolbar {
             if let r = run.value {
                 ToolbarItem(placement: .topBarTrailing) {
+                    CoachAskButton(context: CoachChatContext(activityId: r.id,
+                                                             label: "\(r.startedAt.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))) · Run \(r.distanceKm.clean) km"))
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     NavigationLink { RunLogView(editing: r) } label: { Image(systemName: "pencil") }.accessibilityLabel("Edit")
                 }
                 ToolbarItem(placement: .topBarTrailing) {

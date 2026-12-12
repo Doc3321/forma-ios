@@ -67,6 +67,7 @@ struct TrainHomeView: View {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
                     NavigationLink { TrainTemplateEditorView(template: nil) } label: { Label("New routine", systemImage: "plus") }
+                    NavigationLink { CustomWorkoutsView() } label: { Label("Workout builder", systemImage: "square.stack.3d.up") }
                     NavigationLink { TrainImportView() } label: { Label("Import training", systemImage: "doc.on.clipboard") }
                     NavigationLink { TrainSchedulesView() } label: { Label("Schedules", systemImage: "calendar") }
                 } label: { Image(systemName: "plus") }

@@ -55,6 +55,11 @@ struct TrainWorkoutDetailView: View {
             if justFinished {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { close() } }
             }
+            if let w = workout.value, w.completedAt != nil, !justFinished {
+                ToolbarItem(placement: .primaryAction) {
+                    CoachAskButton(context: CoachChatContext(activityId: id, label: w.name))
+                }
+            }
             if let w = workout.value, w.completedAt != nil {
                 ToolbarItem(placement: .primaryAction) {
                     ShareLink(item: shareText(w)) { Image(systemName: "square.and.arrow.up") }

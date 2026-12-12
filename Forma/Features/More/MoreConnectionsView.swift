@@ -101,6 +101,9 @@ struct MoreConnectionsView: View {
                     NavigationLink { GarminConnectView() } label: {
                         LabeledContent("Garmin Connect Personal API", value: garmin.value?.state ?? String(localized: "Connect"))
                     }
+                    NavigationLink { WatchSettingsView() } label: {
+                        Label("Garmin watch app", systemImage: "applewatch.radiowaves.left.and.right")
+                    }
                 }
             } footer: {
                 if garmin.value?.available != true {
