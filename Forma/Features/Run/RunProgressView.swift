@@ -25,7 +25,9 @@ struct RunProgressView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 distanceSection
+                RunFormSection()
                 predictionsSection
+                RunPredictionTrendSection()
                 bestEffortsSection
                 raceGoalsSection
                 zonesSection
@@ -155,7 +157,9 @@ struct RunProgressView: View {
             } else {
                 VStack(spacing: 0) {
                     ForEach(list) { pr in
-                        NavigationLink { RunDetailView(runId: pr.runId) } label: {
+                        NavigationLink {
+                            if pr.label == "Longest run" { RunDetailView(runId: pr.runId) } else { RunPrHistoryView(label: pr.label) }
+                        } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: "trophy.fill").foregroundStyle(Color(light: 0xd4a000, dark: 0xffcc00))
                                     .frame(width: 32, height: 32).background(Color(light: 0xd4a000, dark: 0xffcc00).opacity(0.15), in: .circle)

@@ -237,6 +237,21 @@ private struct MoreFeedTab: View {
                     EmptyState(symbol: "figure.walk", title: "Nothing yet", detail: "When friends train and share it, it shows up here.")
                 }
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                    if item.type == "run", let runId = item.itemId {
+                        NavigationLink { RunFriendRunView(runId: runId) } label: { row(item) }
+                    } else {
+                        row(item)
+                    }
+                }
+            } else if let e = feed.error {
+                ErrorBanner(text: e)
+            } else {
+                ProgressView()
+            }
+        }
+    }
+
+    private func row(_ item: MoreFeedItem) -> some View {
                     HStack(spacing: 12) {
                         Image(systemName: item.type == "workout" ? "dumbbell.fill" : item.type == "run" ? "figure.run" : "trophy.fill")
                             .foregroundStyle(tint(item.type))
@@ -247,15 +262,15 @@ private struct MoreFeedTab: View {
                                 .font(.subheadline).lineLimit(1)
                             Text(item.detail + (item.at.map { " · \($0.formatted(.dateTime.day().month(.abbreviated)))" } ?? ""))
                                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+                            if item.type == "run", item.itemId != nil {
+                                HStack(spacing: 10) {
+                                    Label("\(item.kudos ?? 0)", systemImage: item.kudoed == true ? "hands.clap.fill" : "hands.clap")
+                                    Label("\(item.comments ?? 0)", systemImage: "bubble.left")
+                                }
+                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            }
                         }
                     }
-                }
-            } else if let e = feed.error {
-                ErrorBanner(text: e)
-            } else {
-                ProgressView()
-            }
-        }
     }
 
     private func tint(_ type: String) -> Color { type == "workout" ? Theme.strength : type == "run" ? Theme.run : Theme.waiting }

@@ -7,6 +7,8 @@ struct RunDetailView: View {
     let runId: String
     @State private var run: Resource<RunActivity>
     @State private var confirmDelete = false
+    @State private var creatingSegment = false
+    @State private var share: RunShareFile?
     @Environment(\.dismiss) private var dismiss
 
     init(runId: String) {
@@ -35,12 +37,19 @@ struct RunDetailView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         if let u = r.externalUrl, let url = URL(string: u) { Link(destination: url) { Label("Open in Strava", systemImage: "arrow.up.right.square") } }
+                        if r.hasTrack == true || r.trackJson != nil {
+                            Button { Task { await exportGpx(r) } } label: { Label("Export GPX", systemImage: "square.and.arrow.up") }
+                            Button { Task { await saveRoute() } } label: { Label("Save as route", systemImage: "map") }
+                            Button { creatingSegment = true } label: { Label("Create segment", systemImage: "point.topleft.down.to.point.bottomright.curvepath") }
+                        }
                         Button(role: .destructive) { confirmDelete = true } label: { Label("Delete run", systemImage: "trash") }
                     } label: { Image(systemName: "ellipsis") }
                 }
             }
         }
         .live(run, every: 60)
+        .runShareSheet($share)
+        .sheet(isPresented: $creatingSegment) { if let r = run.value { RunCreateSegmentSheet(run: r) } }
         .confirmationDialog("Delete this run?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
                 Task {
@@ -62,6 +71,9 @@ struct RunDetailView: View {
             metrics(r)
             if points.count > 1 { RunRouteMap(points: points, height: 260) }
             if let link = r.planLink { planLink(link) }
+            if r.planLink != nil { RunAnalysisLoader(runId: r.id) }
+            RunEffortsCard(runId: r.id)
+            RunSegmentsOnRunCard(runId: r.id)
             if !r.splitList.isEmpty { RunSplitsCard(splits: r.splitList) }
             RunPaceCharts(run: r, points: points)
             RunZonesForRun(runId: r.id, heartRate: r.heartRate)
@@ -71,6 +83,7 @@ struct RunDetailView: View {
                     Card { Text(n).font(.body) }
                 }
             }
+            if r.source != "Strava" { RunSocialSection(runId: r.id) }
             Button(role: .destructive) { confirmDelete = true } label: {
                 Label("Delete", systemImage: "trash").frame(maxWidth: .infinity)
             }
@@ -79,6 +92,18 @@ struct RunDetailView: View {
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 24)
+    }
+
+    private func exportGpx(_ r: RunActivity) async {
+        let name = "Run \(DateOnly.string(r.startedAt)).gpx"
+        do { share = RunShareFile(url: try await RunFiles.download("/api/runs/\(runId)/gpx", fileName: name)) }
+        catch { Toaster.shared.show(error.localizedDescription, error: true) }
+    }
+
+    private func saveRoute() async {
+        await Toaster.shared.run("Saved to your routes") {
+            _ = try await API.shared.post("/api/routes/from-run/\(runId)", RunRouteFromRunPayload(name: nil), as: RunRoute.self)
+        }
     }
 
     private func header(_ r: RunActivity) -> some View {
