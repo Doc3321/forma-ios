@@ -165,8 +165,8 @@ struct CoachView: View {
             }
         }
         .sheet(isPresented: $chatOpen) { CoachChatView() }
-        .sheet(isPresented: $onboarding) { CoachOnboardingView {} }
-        // The 8-question setup, once, until answered (or put off with "Later").
+        .fullScreenCover(isPresented: $onboarding) { CoachOnboardingView {} }
+        // The coach setup flow, once, until answered (or put off with "Later").
         .task {
             guard !onboardingSkipped else { return }
             if let s = try? await CoachAPI.settings(), !s.onboarded { onboarding = true }

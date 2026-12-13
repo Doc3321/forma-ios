@@ -66,9 +66,14 @@ struct CoachSettingsView: View {
     var body: some View {
         List {
             if let e = model.error { Section { ErrorBanner(text: e) }.listRowBackground(Color.clear) }
-            if let s = model.saved, !s.onboarded {
+            if let s = model.saved {
                 Section {
-                    Button { onboarding = true } label: { Label("Set up your coach (8 questions)", systemImage: "sparkles") }
+                    Button { onboarding = true } label: {
+                        Label(s.onboarded ? CoachL10n.pick("Redo coach setup", "הגדרת המאמן מחדש") : CoachL10n.pick("Set up your coach", "הגדרת המאמן"),
+                              systemImage: s.onboarded ? "arrow.counterclockwise" : "sparkles")
+                    }
+                } footer: {
+                    Text(CoachL10n.pick("Walk through the questions again and preview a new first week.", "לעבור שוב על השאלות ולראות שבוע ראשון חדש."))
                 }
             }
             if let groups = model.schema?.groups {
@@ -108,7 +113,7 @@ struct CoachSettingsView: View {
             memories = await mem ?? []
         }
         .refreshable { await model.load(); memories = (try? await CoachAPI.memories()) ?? memories; usage = (try? await CoachAPI.usage()) ?? usage }
-        .sheet(isPresented: $onboarding) { CoachOnboardingView { Task { await model.load() } } }
+        .fullScreenCover(isPresented: $onboarding) { CoachOnboardingView(redo: model.saved?.onboarded ?? false) { Task { await model.load() } } }
     }
 
     @ViewBuilder private var spendSection: some View {
@@ -270,96 +275,4 @@ struct CoachMemoryListView: View {
 
 // MARK: - Onboarding
 
-/// The 8-question setup (★ keys), shown once from Coach when `onboarded` is false.
-struct CoachOnboardingView: View {
-    var onDone: () -> Void
-    @Environment(\.dismiss) private var dismiss
-    @AppStorage("coach.onboardingSkipped") private var skipped = false
-    @State private var questions: [CoachSettingDef] = []
-    @State private var values: [String: JSONValue] = [:]
-    @State private var page = 0
-    @State private var busy = false
-    @State private var error: String?
-    @State private var loading = true
-
-    var body: some View {
-        NavigationStack {
-            Group {
-                if loading {
-                    ProgressView()
-                } else if questions.isEmpty {
-                    EmptyState(symbol: "exclamationmark.triangle", title: String(localized: "Couldn't load the questions"), detail: error ?? "")
-                } else {
-                    Form {
-                        Section {
-                            CoachSettingRow(def: questions[page], value: Binding(get: { values[questions[page].key] }, set: { values[questions[page].key] = $0 }))
-                        } header: {
-                            VStack(alignment: .leading, spacing: 6) {
-                                ProgressView(value: Double(page + 1), total: Double(questions.count))
-                                    .accessibilityLabel(Text("Question \(page + 1) of \(questions.count)"))
-                                Text(questions[page].title).font(.title3.weight(.bold)).foregroundStyle(.primary).textCase(nil)
-                            }
-                            .padding(.bottom, 6)
-                        }
-                        if let error { Text(error).foregroundStyle(Theme.urgent) }
-                    }
-                }
-            }
-            .navigationTitle("Set up your coach")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Later") { skipped = true; dismiss() }
-                }
-                ToolbarItemGroup(placement: .bottomBar) {
-                    Button("Back") { withAnimation { page -= 1 } }.disabled(page == 0 || busy)
-                    Spacer()
-                    if page < questions.count - 1 {
-                        Button("Next") { withAnimation { page += 1 } }.buttonStyle(.glassProminent).tint(CoachStyle.accent)
-                    } else {
-                        Button { finish() } label: { if busy { ProgressView() } else { Text("Finish") } }
-                            .buttonStyle(.glassProminent).tint(CoachStyle.accent)
-                            .disabled(busy || questions.isEmpty)
-                    }
-                }
-            }
-            .task { await load() }
-        }
-        .interactiveDismissDisabled(busy)
-    }
-
-    private func load() async {
-        defer { loading = false }
-        do {
-            async let s = CoachAPI.schema()
-            async let v = CoachAPI.settings()
-            let schema = try await s
-            let current = try await v
-            let all = schema.groups.flatMap(\.settings)
-            var qs = CoachOnboarding.keys.compactMap { k in all.first { $0.key == k } }
-            if qs.isEmpty { qs = all.filter(\.onboarding) }
-            questions = qs
-            for q in qs { values[q.key] = current.values[q.key] ?? q.defaultValue }
-        } catch { self.error = error.localizedDescription }
-    }
-
-    private func finish() {
-        busy = true
-        error = nil
-        Task {
-            do {
-                var body: [String: JSONValue] = [:]
-                for q in questions { body[q.key] = values[q.key] ?? q.defaultValue ?? .null }
-                _ = try await CoachAPI.onboard(body)
-                skipped = false
-                Refresh.shared.bump()
-                onDone()
-                dismiss()
-            } catch let e as APIError {
-                error = e.fields.values.first?.first ?? e.message
-                if let bad = e.fields.keys.first, let i = questions.firstIndex(where: { $0.key == bad }) { page = i }
-            } catch { self.error = error.localizedDescription }
-            busy = false
-        }
-    }
-}
+// The setup flow lives in CoachOnboardingFlow.swift (onboarding v2).

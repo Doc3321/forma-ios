@@ -17,6 +17,12 @@ enum CoachWeekdays {
         default: d
         }
     }
+
+    /// Short day label for day strips ("Mon" / "ב׳").
+    @MainActor static func short(_ d: String) -> String {
+        let he = ["mon": "ב׳", "tue": "ג׳", "wed": "ד׳", "thu": "ה׳", "fri": "ו׳", "sat": "ש׳", "sun": "א׳"]
+        return CoachL10n.pick(String(d.prefix(1)).uppercased() + d.dropFirst(), he[d])
+    }
 }
 
 enum CoachSettingText {
@@ -121,6 +127,10 @@ struct CoachSettingRow: View {
         case "injuries":
             NavigationLink { CoachInjuriesEditor(title: def.title, value: Binding(get: { current }, set: { value = $0 })) } label: {
                 LabeledContent(def.title) { Text(summary).lineLimit(1) }
+            }
+        case "raceTarget", "fitness":
+            NavigationLink { CoachObjectFieldsEditor(def: def, value: Binding(get: { current }, set: { value = $0 })) } label: {
+                LabeledContent(def.title) { Text(current?.displayText ?? "–").lineLimit(1) }
             }
         default:
             // A setting type this app version doesn't know: show it, read-only.
@@ -409,5 +419,60 @@ struct CoachPerSportEnumEditor: View {
             }
         }
         .navigationTitle(def.title)
+    }
+}
+
+/// Editor for the onboarding v2 object settings: race_target { distanceKm, date, targetSeconds } and
+/// current_fitness { source, raceDistanceKm, raceSeconds, weeklyKm, longestRunKm }. The server validates the whole object.
+struct CoachObjectFieldsEditor: View {
+    let def: CoachSettingDef
+    @Binding var value: JSONValue?
+
+    private var o: [String: JSONValue] { value?.objectValue ?? [:] }
+
+    var body: some View {
+        Form {
+            if def.type == "raceTarget" {
+                Section {
+                    number(CoachL10n.pick("Distance (km)", "מרחק (ק״מ)"), "distanceKm")
+                    Toggle(CoachL10n.pick("Race date", "תאריך תחרות"), isOn: Binding(get: { o["date"]?.string != nil }, set: { set("date", $0 ? .string(DateOnly.string(Date().addingTimeInterval(84 * 86_400))) : .null) }))
+                    if let d = o["date"]?.string {
+                        DatePicker(CoachL10n.pick("Date", "תאריך"), selection: Binding(get: { DateOnly.parse(d) ?? Date() }, set: { set("date", .string(DateOnly.string($0))) }), in: Date()..., displayedComponents: .date)
+                    }
+                    number(CoachL10n.pick("Target time (seconds)", "זמן יעד (שניות)"), "targetSeconds")
+                }
+                Section { Button(CoachL10n.pick("Clear race", "ניקוי התחרות"), role: .destructive) { value = .object(["distanceKm": .null, "date": .null, "targetSeconds": .null]) } }
+            } else {
+                Section {
+                    Picker(CoachL10n.pick("Based on", "לפי"), selection: Binding(get: { o["source"]?.string ?? "garmin" }, set: { set("source", .string($0)) })) {
+                        Text(CoachL10n.pick("My Garmin", "ה-Garmin שלי")).tag("garmin")
+                        Text(CoachL10n.pick("A recent race", "תחרות אחרונה")).tag("race")
+                        Text(CoachL10n.pick("Weekly distance", "נפח שבועי")).tag("weekly")
+                        Text(CoachL10n.pick("Starting from zero", "מתחיל מאפס")).tag("none")
+                    }
+                    if o["source"]?.string == "race" {
+                        number(CoachL10n.pick("Race distance (km)", "מרחק תחרות (ק״מ)"), "raceDistanceKm")
+                        number(CoachL10n.pick("Race time (seconds)", "זמן תחרות (שניות)"), "raceSeconds")
+                    }
+                    number(CoachL10n.pick("Weekly km", "ק״מ בשבוע"), "weeklyKm")
+                    number(CoachL10n.pick("Longest run (km)", "ריצה ארוכה (ק״מ)"), "longestRunKm")
+                }
+            }
+        }
+        .navigationTitle(def.title)
+    }
+
+    private func set(_ key: String, _ v: JSONValue) {
+        var next = o
+        next[key] = v
+        value = .object(next)
+    }
+
+    private func number(_ label: String, _ key: String) -> some View {
+        LabeledContent(label) {
+            TextField(label, value: Binding(get: { o[key]?.number ?? 0 }, set: { set(key, $0 == 0 ? .null : .number($0)) }), format: .number)
+                .keyboardType(.decimalPad)
+                .multilineTextAlignment(.trailing)
+        }
     }
 }
