@@ -55,10 +55,17 @@ struct CoachCheckRow: View {
 // MARK: - Session
 
 struct CoachSessionCardView: View {
-    let session: CoachSessionView
     @State private var editing: CoachDocBox?
     @State private var watchStatus: String?
     @State private var status: String?
+    /// The session as updated here (e.g. after picking another routine), until the parent passes a new one.
+    @State private var updated: CoachSessionView?
+    private let original: CoachSessionView
+
+    init(session: CoachSessionView) { original = session }
+
+    private var session: CoachSessionView { updated ?? original }
+    private var isPlannedCoach: Bool { session.source == "coach" && (status ?? session.status ?? "Planned") == "Planned" }
 
     var body: some View {
         let tint = CoachSport.color(session.source == "game" ? "game" : session.sport)
@@ -71,12 +78,19 @@ struct CoachSessionCardView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(session.title).font(.headline)
                     Text(subtitle).font(.footnote).foregroundStyle(.secondary)
+                    if session.isOwnerRoutine {
+                        CoachRoutinePicker(session: session, editable: isPlannedCoach) { updated = $0 }
+                    }
+                    if let focus = session.legFocus { CoachLegFocusLine(focus: focus) }
                     HStack(spacing: 6) {
                         if session.hard { StatusPill(text: String(localized: "Hard"), color: Theme.urgent) }
                         if session.locked { StatusPill(text: String(localized: "Locked"), color: .secondary) }
                         if let s = status ?? session.status, s != "Planned" { StatusPill(text: s, color: s == "Completed" ? Theme.ok : .secondary) }
                     }
                 }
+            }
+            if session.isOwnerRoutine {
+                CoachRoutineExercises(templateId: session.templateId)
             }
             if let doc = session.workout, !doc.blocks.isEmpty {
                 VStack(alignment: .leading, spacing: 3) {
@@ -113,6 +127,7 @@ struct CoachSessionCardView: View {
         .sheet(item: $editing) { box in
             NavigationStack { WorkoutBuilderView(doc: box.doc, customWorkoutId: session.customWorkoutId, showsClose: true) }
         }
+        .onChange(of: original) { _, _ in updated = nil }
     }
 
     private var subtitle: String {
@@ -341,6 +356,11 @@ struct CoachWeekCardView: View {
     let proposal: CoachProposalView?
     let week: CoachWeekView
     @State private var expanded: String?
+    /// Sessions changed here (another routine picked), by id.
+    @State private var overrides: [String: CoachSessionView] = [:]
+
+    /// Routines can be swapped once the week is real: no proposal, or one that's been applied.
+    private var canEditRoutines: Bool { proposal == nil || proposal?.state == "Accepted" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -357,13 +377,21 @@ struct CoachWeekCardView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(CoachStyle.day(day.date)).font(.subheadline.weight(.semibold))
                         if day.sessions.isEmpty { Text("Rest").font(.footnote).foregroundStyle(.secondary) }
-                        ForEach(day.sessions) { s in
-                            HStack(spacing: 8) {
-                                Circle().fill(CoachSport.color(s.source == "game" ? "game" : s.sport)).frame(width: 8, height: 8).accessibilityHidden(true)
-                                Text(s.title).font(.footnote)
-                                Spacer()
-                                if let m = s.minutes { Text(String(localized: "\(Int(m.rounded())) min")).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
-                                if s.hard { Image(systemName: "flame.fill").font(.caption).foregroundStyle(Theme.urgent).accessibilityLabel(Text("Hard")) }
+                        ForEach(day.sessions) { original in
+                            let s = overrides[original.id] ?? original
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 8) {
+                                    Circle().fill(CoachSport.color(s.source == "game" ? "game" : s.sport)).frame(width: 8, height: 8).accessibilityHidden(true)
+                                    Text(s.title).font(.footnote)
+                                    Spacer()
+                                    if let m = s.minutes { Text(String(localized: "\(Int(m.rounded())) min")).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                                    if s.hard { Image(systemName: "flame.fill").font(.caption).foregroundStyle(Theme.urgent).accessibilityLabel(Text("Hard")) }
+                                }
+                                if s.isOwnerRoutine {
+                                    CoachRoutinePicker(session: s, editable: canEditRoutines && s.source == "coach" && (s.status ?? "Planned") == "Planned") { overrides[original.id] = $0 }
+                                        .padding(.leading, 16)
+                                }
+                                if let focus = s.legFocus { CoachLegFocusLine(focus: focus).padding(.leading, 16) }
                             }
                         }
                     }

@@ -29,7 +29,26 @@ final class CoachSettingsModel {
         Binding(get: { self.value(key) }, set: { v in
             self.edits[key] = v ?? .null
             self.fieldErrors[key] = nil
+            if key == "strength_split" { self.syncStrengthSessions(v) }
         })
+    }
+
+    /// An upper/lower split defines the strength sessions per week (upper + lower): keep `sport_mix.strength.sessions` in step
+    /// so the two settings saved together agree.
+    private func syncStrengthSessions(_ v: JSONValue?) {
+        guard let o = v?.objectValue, o["split"]?.string == "upper_lower" else { return }
+        let n = (o["upper"]?.intValue ?? 0) + (o["lower"]?.intValue ?? 0)
+        var mix = (value("sport_mix") ?? defaultValue("sport_mix"))?.objectValue ?? [:]
+        var strength = mix["strength"]?.objectValue ?? ["priority": .number(2)]
+        guard strength["sessions"]?.intValue != n else { return }
+        strength["sessions"] = .number(Double(n))
+        mix["strength"] = .object(strength)
+        edits["sport_mix"] = .object(mix)
+        fieldErrors["sport_mix"] = nil
+    }
+
+    private func defaultValue(_ key: String) -> JSONValue? {
+        schema?.groups.flatMap(\.settings).first { $0.key == key }?.defaultValue
     }
 
     @discardableResult
@@ -62,6 +81,7 @@ struct CoachSettingsView: View {
     @State private var usage: CoachUsage?
     @State private var memories: [CoachMemory] = []
     @State private var onboarding = false
+    @State private var nextGame: CoachGame?
 
     var body: some View {
         List {
@@ -69,11 +89,33 @@ struct CoachSettingsView: View {
             if let s = model.saved {
                 Section {
                     Button { onboarding = true } label: {
-                        Label(s.onboarded ? CoachL10n.pick("Redo coach setup", "הגדרת המאמן מחדש") : CoachL10n.pick("Set up your coach", "הגדרת המאמן"),
+                        Label(s.onboarded ? CoachL10n.pick("Redo coach setup", "להגדיר מחדש את המאמן") : CoachL10n.pick("Set up your coach", "הגדרת המאמן"),
                               systemImage: s.onboarded ? "arrow.counterclockwise" : "sparkles")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity, minHeight: 34)
                     }
+                    .buttonStyle(.glassProminent)
+                    .tint(CoachStyle.accent)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                    .listRowBackground(Color.clear)
+                    .accessibilityIdentifier("coach.settings.redo")
                 } footer: {
-                    Text(CoachL10n.pick("Walk through the questions again and preview a new first week.", "לעבור שוב על השאלות ולראות שבוע ראשון חדש."))
+                    Text(s.onboarded ? CoachL10n.pick("Starts from your current answers: change what's different and preview the new plan before anything is saved.",
+                                                      "מתחילים מהתשובות הנוכחיות: משנים מה שהשתנה ורואים את התוכנית החדשה לפני שמשהו נשמר.")
+                         : CoachL10n.pick("Walk through the questions and preview your first week.", "לעבור על השאלות ולראות את השבוע הראשון."))
+                }
+                Section {
+                    NavigationLink { CoachGamesView() } label: {
+                        LabeledContent {
+                            Text(nextGame.map { $0.whenText } ?? CoachL10n.pick("None coming up", "אין משחקים קרובים")).lineLimit(1)
+                        } label: {
+                            Label(CoachL10n.pick("Games", "משחקים"), systemImage: "basketball.fill")
+                        }
+                    }
+                    .accessibilityIdentifier("coach.settings.games")
+                } footer: {
+                    Text(CoachL10n.pick("Dated games: the coach keeps the 24 hours before easy and plans recovery the day after.",
+                                        "משחקים לפי תאריך: המאמן שומר על 24 השעות שלפני קלות ומתכנן התאוששות ביום שאחרי."))
                 }
             }
             if let groups = model.schema?.groups {
@@ -114,7 +156,9 @@ struct CoachSettingsView: View {
             usage = await us
             memories = await mem ?? []
         }
-        .refreshable { await model.load(); memories = (try? await CoachAPI.memories()) ?? memories; usage = (try? await CoachAPI.usage()) ?? usage }
+        // Re-read on every appear so a change made on the games screen shows when navigating back.
+        .onAppear { Task { nextGame = (try? await CoachAPI.games())?.next } }
+        .refreshable { await model.load(); nextGame = (try? await CoachAPI.games())?.next; memories = (try? await CoachAPI.memories()) ?? memories; usage = (try? await CoachAPI.usage()) ?? usage }
         .fullScreenCover(isPresented: $onboarding) { CoachOnboardingView(redo: model.saved?.onboarded ?? false) { Task { await model.load() } } }
     }
 

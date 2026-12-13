@@ -16,6 +16,8 @@ struct CoachOnboardingState: Decodable, Sendable {
 struct CoachOnboardingProgress: Decodable, Sendable {
     var step: String?
     var answers: [String: JSONValue]
+    /// Dated games typed on the basketball step (the server keeps the complete, valid rows).
+    var games: [OnboardingGame]?
 }
 
 struct CoachFound: Decodable, Sendable {
@@ -44,12 +46,34 @@ struct CoachFound: Decodable, Sendable {
 struct CoachOnboardingPreview: Decodable, Sendable {
     struct Phase: Decodable, Sendable, Hashable { var key: String; var weeks: Int; var from: String }
     struct Goal: Decodable, Sendable { var kind: String; var distanceKm: Double?; var date: String?; var targetSeconds: Int?; var predictedSeconds: Int?; var weeks: Int? }
-    struct Paces: Decodable, Sendable { var vdot: Double; var source: String; var easy: [Int]; var marathon: [Int]; var threshold: [Int]; var interval: [Int]; var repetition: [Int] }
+    struct Paces: Decodable, Sendable {
+        var vdot: Double; var source: String; var easy: [Int]; var marathon: [Int]; var threshold: [Int]; var interval: [Int]; var repetition: [Int]
+
+        // Lenient: `goalPaces` (same shape) may leave out the source; a missing zone is an empty range.
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            vdot = try c.decodeIfPresent(Double.self, forKey: .vdot) ?? 0
+            source = try c.decodeIfPresent(String.self, forKey: .source) ?? "goal"
+            func zone(_ k: CodingKeys) -> [Int] { ((try? c.decodeIfPresent([Double].self, forKey: k)) ?? nil)?.map { Int($0.rounded()) } ?? [] }
+            easy = zone(.easy); marathon = zone(.marathon); threshold = zone(.threshold); interval = zone(.interval); repetition = zone(.repetition)
+        }
+        enum CodingKeys: String, CodingKey { case vdot, source, easy, marathon, threshold, interval, repetition }
+    }
     struct Zone: Decodable, Sendable, Hashable { var zone: Int; var minBpm: Int; var maxBpm: Int }
     struct Zones: Decodable, Sendable { var maxHeartRate: Int?; var restingHeartRate: Int?; var method: String; var zones: [Zone] }
     struct Load: Decodable, Sendable { var planned: Double; var recent: Double?; var rampPct: Int? }
     struct Volume: Decodable, Sendable { var runKm: Double; var recentRunKm: Double?; var minutes: Int; var sessions: Int }
     struct Why: Decodable, Sendable { var code: String; var params: [String: JSONValue] }
+    /// A race or extra run target with where the athlete is now vs the goal (paces in seconds per km).
+    struct Target: Decodable, Sendable, Hashable {
+        var kind: String?           // race | target
+        var distanceKm: Double?
+        var date: String?
+        var targetSeconds: Double?
+        var currentSeconds: Double?
+        var currentPace: Double?
+        var goalPace: Double?
+    }
     var week: CoachWeekView
     var phases: [Phase]
     var goal: Goal?
@@ -58,29 +82,45 @@ struct CoachOnboardingPreview: Decodable, Sendable {
     var weeklyLoad: Load
     var startingVolume: Volume
     var why: [Why]
+    /// "pace" | "completion" (planner-performance; absent from older servers).
+    var focus: String?
+    var targets: [Target]?
+    /// The pace zones at the goal fitness (same shape as `paces`).
+    var goalPaces: Paces?
 }
 
 struct CoachOnboardingCommit: Decodable, Sendable {
-    struct Plan: Decodable, Sendable { var proposal: CoachProposalView?; var planError: APIErrorBody? }
+    struct Replaced: Decodable, Sendable { var weekStart: String?; var proposalId: String?; var state: String? }
+    struct Plan: Decodable, Sendable { var proposal: CoachProposalView?; var planError: APIErrorBody?; var replaced: [Replaced]? }
     struct APIErrorBody: Decodable, Sendable { var code: String; var message: String }
     var onboarded: Bool
     var plan: Plan?
 }
 
+/// A dated game added on the basketball step: sent with the preview (not saved) and saved by the commit (duplicates skipped).
+struct OnboardingGame: Codable, Sendable, Hashable, Identifiable {
+    var id = UUID()
+    var date: String
+    var time: String
+    var minutes: Int = 90
+    var opponent: String?
+    enum CodingKeys: String, CodingKey { case date, time, minutes, opponent }
+}
+
 extension CoachAPI {
-    struct ProgressBody: Encodable, Sendable { var step: String; var answers: [String: JSONValue] }
-    struct PreviewBody: Encodable, Sendable { var values: [String: JSONValue]; var weekStart: String? }
-    struct CommitBody: Encodable, Sendable { var values: [String: JSONValue]; var startPlan: Bool; var weekStart: String? }
+    struct ProgressBody: Encodable, Sendable { var step: String; var answers: [String: JSONValue]; var games: [OnboardingGame]? }
+    struct PreviewBody: Encodable, Sendable { var values: [String: JSONValue]; var weekStart: String?; var games: [OnboardingGame]? }
+    struct CommitBody: Encodable, Sendable { var values: [String: JSONValue]; var startPlan: Bool; var weekStart: String?; var games: [OnboardingGame]? }
 
     static func onboardingState() async throws -> CoachOnboardingState { try await API.shared.get("/api/coach/me/onboarding/state") }
-    static func saveOnboardingProgress(step: String, answers: [String: JSONValue]) async throws {
-        try await API.shared.put("/api/coach/me/onboarding/progress", ProgressBody(step: step, answers: answers))
+    static func saveOnboardingProgress(step: String, answers: [String: JSONValue], games: [OnboardingGame]? = nil) async throws {
+        try await API.shared.put("/api/coach/me/onboarding/progress", ProgressBody(step: step, answers: answers, games: games))
     }
-    static func onboardingPreview(_ values: [String: JSONValue], weekStart: String? = nil) async throws -> CoachOnboardingPreview {
-        try await API.shared.post("/api/coach/me/onboarding/preview", PreviewBody(values: values, weekStart: weekStart), as: CoachOnboardingPreview.self)
+    static func onboardingPreview(_ values: [String: JSONValue], weekStart: String? = nil, games: [OnboardingGame]? = nil) async throws -> CoachOnboardingPreview {
+        try await API.shared.post("/api/coach/me/onboarding/preview", PreviewBody(values: values, weekStart: weekStart, games: games), as: CoachOnboardingPreview.self)
     }
-    static func commitOnboarding(_ values: [String: JSONValue], weekStart: String?) async throws -> CoachOnboardingCommit {
-        try await API.shared.post("/api/coach/me/onboarding", CommitBody(values: values, startPlan: true, weekStart: weekStart), as: CoachOnboardingCommit.self)
+    static func commitOnboarding(_ values: [String: JSONValue], weekStart: String?, games: [OnboardingGame]? = nil) async throws -> CoachOnboardingCommit {
+        try await API.shared.post("/api/coach/me/onboarding", CommitBody(values: values, startPlan: true, weekStart: weekStart, games: games), as: CoachOnboardingCommit.self)
     }
 }
 
@@ -125,6 +165,10 @@ struct OnboardingAnswers: Sendable {
             "morning_brief": .bool(true),
             "pre_session_reminder": .string("30"),
             "weekly_review_day": .string("sun"),
+            "run_goal_mode": .string("auto"),
+            "run_targets": .array([]),
+            "run_workouts": .array([]),
+            "strength_split": .object(["split": .string("auto"), "upper": .number(2), "lower": .number(2), "lowerFlex": .bool(true)]),
         ]
     }()
 
@@ -178,9 +222,40 @@ struct OnboardingAnswers: Sendable {
 
     static func paceOk(_ seconds: Int, _ km: Double) -> Bool { km > 0 && Double(seconds) / km >= 150 && Double(seconds) / km <= 1200 }
 
+    var runTargets: [[String: JSONValue]] { (v["run_targets"]?.array ?? []).compactMap(\.objectValue) }
+    func runTargetsOk(today: String) -> Bool { runTargets.allSatisfy { CoachRunText.targetOk($0, today: today) } }
+    var split: String { v["strength_split"]?["split"]?.string ?? "auto" }
+    var splitUpper: Int { v["strength_split"]?["upper"]?.intValue ?? 2 }
+    var splitLower: Int { v["strength_split"]?["lower"]?.intValue ?? 2 }
+
+    /// Upper/lower split: strength sessions per week = upper + lower, so `sport_mix` follows the split.
+    mutating func syncStrengthToSplit() {
+        guard split == "upper_lower" else { return }
+        setIn("sport_mix", ["strength", "sessions"], .number(Double(splitUpper + splitLower)))
+    }
+
+    /// Change one field of `strength_split` (split / upper / lower) and keep the sessions count in step.
+    mutating func setSplit(_ key: String, _ val: JSONValue) {
+        setIn("strength_split", [key], val)
+        syncStrengthToSplit()
+    }
+
+    /// Strength sessions changed on the sports step: an upper/lower split is re-divided to match (or goes back to automatic at 0).
+    mutating func setStrengthSessions(_ n: Int) {
+        setIn("sport_mix", ["strength", "sessions"], .number(Double(n)))
+        guard split == "upper_lower" else { return }
+        if n <= 0 { setIn("strength_split", ["split"], .string("auto")); return }
+        let upper = min(4, n - n / 2), lower = min(4, n / 2)
+        setIn("strength_split", ["upper"], .number(Double(upper)))
+        setIn("strength_split", ["lower"], .number(Double(lower)))
+        if upper + lower != n { setIn("sport_mix", ["strength", "sessions"], .number(Double(upper + lower))) }
+    }
+
     /// The body sent on preview/commit: primary_goal follows the first goal; no race unless a race is a goal.
     var settings: [String: JSONValue] {
-        var out = v
+        var copy = self
+        copy.syncStrengthToSplit()
+        var out = copy.v
         if !goalStack.contains("race") { out["race_target"] = .object(["distanceKm": .null, "date": .null, "targetSeconds": .null]) }
         if let first = goalStack.first { out["primary_goal"] = .string(first == "jump_higher" ? "jump_higher" : first) }
         return out
@@ -197,6 +272,7 @@ struct OnboardingAnswers: Sendable {
         }
         if goalStack.isEmpty { out["goal_stack"] = nil }
         if !Self.weekdays.contains(where: dayOn) { out["available_days"] = nil }
+        if !runTargetsOk(today: today) { out["run_targets"] = nil }
         return out
     }
 }
@@ -231,6 +307,62 @@ final class CoachOnboardingModel {
     var committing = false
     var resumed = false
     var prefilled: Set<String> = []
+    /// Started from "Redo coach setup" (saved answers, no draft).
+    var redo = false
+    /// Dated games added on the basketball step: autosaved with the draft (resumes after a relaunch or on web), saved as
+    /// games only by the commit.
+    var games: [OnboardingGame] = []
+    private var gamesSave: Task<Void, Never>?
+    /// Upcoming games already saved (redo): shown with a link to the games screen.
+    var savedGames: [CoachGame] = []
+    /// "I play on the same day every week": shows the weekly `team_games` slots.
+    var weeklyGames = false
+    /// Weekly slots hidden by turning the toggle off, restored if it's turned back on.
+    var stashedWeekly: [JSONValue] = []
+    /// The athlete (or their saved settings) chose a strength split, so the ≥4-sessions upper/lower default isn't applied.
+    var splitTouched = false
+
+    /// The games sent with the preview and commit: from today on, one per date+time, only while basketball is in the plan.
+    var gamesToSend: [OnboardingGame]? {
+        guard steps.contains(.hoops) else { return nil }
+        var seen = Set<String>()
+        let out = games.filter { $0.date >= today }.sorted { ($0.date, $0.time) < ($1.date, $1.time) }.compactMap { g -> OnboardingGame? in
+            guard seen.insert("\(g.date) \(g.time)").inserted else { return nil }
+            var c = g
+            let o = (g.opponent ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            c.opponent = o.isEmpty ? nil : String(o.prefix(60))
+            c.minutes = min(240, max(20, g.minutes))
+            return c
+        }
+        return out.isEmpty ? nil : Array(out.prefix(30))
+    }
+
+    func updateGame(_ id: UUID, _ change: (inout OnboardingGame) -> Void) {
+        guard let i = games.firstIndex(where: { $0.id == id }) else { return }
+        change(&games[i])
+    }
+
+    /// A new game row: a week after the last one (or tomorrow), at the usual game time.
+    func addGame() {
+        let base = games.last.flatMap { DateOnly.parse($0.date) }.flatMap { Calendar.current.date(byAdding: .day, value: 7, to: $0) }
+            ?? Calendar.current.date(byAdding: .day, value: 1, to: DateOnly.parse(today) ?? Date()) ?? Date()
+        let time = games.last?.time ?? a.v["team_games"]?.array?.first?["time"]?.string ?? "20:00"
+        games.append(OnboardingGame(date: DateOnly.string(base), time: time))
+    }
+
+    func setWeeklyGames(_ on: Bool) {
+        weeklyGames = on
+        let current = a.v["team_games"]?.array ?? []
+        if on {
+            if current.isEmpty {
+                a.set("team_games", .array(stashedWeekly.isEmpty ? [.object(["weekday": .string("tue"), "time": .string("20:00"), "minutes": .number(90)])] : stashedWeekly))
+            }
+        } else {
+            stashedWeekly = current
+            a.set("team_games", .array([]))
+            prefilled.remove("team_games")
+        }
+    }
 
     var steps: [OnboardingStep] {
         OnboardingStep.allCases.filter { s in
@@ -260,6 +392,9 @@ final class CoachOnboardingModel {
             return t == 0 ? L("Add at least one session", "צריך לפחות אימון אחד")
                 : t > 14 ? L("14 sessions a week is the most the coach plans", "14 אימונים בשבוע זה המקסימום שהמאמן מתכנן") : nil
         case .fitness:
+            if !a.runTargetsOk(today: today) {
+                return L("Check your running targets: each needs a distance and a realistic time", "כדאי לבדוק את יעדי הריצה: לכל יעד צריך מרחק וזמן הגיוני")
+            }
             guard a.fitnessSource == "race" else { return nil }
             let f = a.v["current_fitness"]
             if let km = f?["raceDistanceKm"]?.number, let s = f?["raceSeconds"]?.intValue, OnboardingAnswers.paceOk(s, km) { return nil }
@@ -280,13 +415,33 @@ final class CoachOnboardingModel {
             today = state.today
             found = state.found
             let draft = redo ? nil : state.progress
+            self.redo = redo
             a = OnboardingAnswers(layers: [settings.values, draft?.answers])
             prefill(touched: Set((draft?.answers.keys).map(Array.init) ?? []).union(settings.onboarded ? Set(settings.values.keys) : []))
+            splitTouched = (settings.onboarded && settings.values["strength_split"] != nil) || draft?.answers["strength_split"] != nil
+            weeklyGames = !(a.v["team_games"]?.array ?? []).isEmpty
+            if let typed = draft?.games, !typed.isEmpty { games = typed }
             if let s = draft?.step, let resume = OnboardingStep(rawValue: s), resume != .reveal, steps.contains(resume) {
                 step = resume
                 resumed = true
             }
         } catch { self.error = error.localizedDescription }
+        if redo {
+            Task {
+                if let list = try? await CoachAPI.games() {
+                    self.savedGames = list.games.filter { $0.date >= self.today && !$0.isCancelled }
+                }
+            }
+        }
+    }
+
+    /// The recommended split when the athlete hasn't chosen one: upper/lower once there are 4+ strength sessions.
+    private func recommendSplit() {
+        guard !splitTouched, a.split == "auto" else { return }
+        let n = a.sessions("strength")
+        guard n >= 4 else { return }
+        a.setIn("strength_split", ["split"], .string("upper_lower"))
+        a.setStrengthSessions(n)
     }
 
     /// Garmin pre-fill, only where the athlete hasn't answered: usual basketball slots as games, fitness, runs per week.
@@ -310,19 +465,43 @@ final class CoachOnboardingModel {
 
     func go(_ to: OnboardingStep, forward: Bool) {
         self.forward = forward
+        if to == .gym { recommendSplit() }
         withAnimation(.smooth(duration: 0.35)) { step = to }
         let body = a.draft(today: today)
-        Task { try? await CoachAPI.saveOnboardingProgress(step: to.rawValue, answers: body) }
+        let typed = games
+        gamesSave?.cancel()
+        Task { try? await CoachAPI.saveOnboardingProgress(step: to.rawValue, answers: body, games: typed) }
         if to == .reveal { Task { await runPreview() } }
+    }
+    /// Autosaves the typed games (debounced while typing), with the current step and answers, like every step change.
+    func gamesChanged() {
+        gamesSave?.cancel()
+        let body = a.draft(today: today)
+        let typed = games
+        let current = step.rawValue
+        gamesSave = Task {
+            try? await Task.sleep(for: .milliseconds(800))
+            guard !Task.isCancelled else { return }
+            try? await CoachAPI.saveOnboardingProgress(step: current, answers: body, games: typed)
+        }
     }
     func next() { if blocker == nil, index + 1 < steps.count { go(steps[index + 1], forward: true) } }
     func back() -> Bool { guard index > 0 else { return false }; go(steps[index - 1], forward: false); return true }
+
+    /// The settings sent with the preview and commit; a half-filled run target (e.g. on a step that's no longer shown) is left out.
+    private var values: [String: JSONValue] {
+        var out = a.settings
+        if !a.runTargetsOk(today: today) {
+            out["run_targets"] = .array(a.runTargets.filter { CoachRunText.targetOk($0, today: today) }.map { .object($0) })
+        }
+        return out
+    }
 
     func runPreview() async {
         previewing = true
         error = nil
         defer { previewing = false }
-        do { preview = try await CoachAPI.onboardingPreview(a.settings) }
+        do { preview = try await CoachAPI.onboardingPreview(values, games: gamesToSend) }
         catch let e as APIError { error = e.fields.values.first?.first ?? e.message }
         catch { self.error = error.localizedDescription }
     }
@@ -331,10 +510,16 @@ final class CoachOnboardingModel {
         committing = true
         defer { committing = false }
         do {
-            let r = try await CoachAPI.commitOnboarding(a.settings, weekStart: preview?.week.start)
+            let r = try await CoachAPI.commitOnboarding(values, weekStart: preview?.week.start, games: gamesToSend)
             let applied = r.plan?.proposal?.state == "Accepted"
-            Toaster.shared.show(applied || r.plan == nil ? L("Your coach is set up. Week 1 is on your plan.", "המאמן מוגדר. שבוע 1 בתוכנית שלך.")
-                                : L("Saved. Week 1 is waiting for your OK.", "נשמר. שבוע 1 מחכה לאישור שלך."))
+            let replaced = r.plan?.replaced?.count ?? 0
+            if replaced > 0 {
+                Toaster.shared.show(L("Saved. \(replaced) upcoming week(s) were re-planned; you can undo each for 10 minutes from the plan.",
+                                      "נשמר. \(replaced) שבועות קרובים תוכננו מחדש; אפשר לבטל כל אחד במשך 10 דקות מהתוכנית."))
+            } else {
+                Toaster.shared.show(applied || r.plan == nil ? L("Your coach is set up. Week 1 is on your plan.", "המאמן מוגדר. שבוע 1 בתוכנית שלך.")
+                                    : L("Saved. Week 1 is waiting for your OK.", "נשמר. שבוע 1 מחכה לאישור שלך."))
+            }
             return true
         } catch {
             Toaster.shared.show(error.localizedDescription, error: true)
@@ -735,7 +920,7 @@ private struct OBFound: View {
                     if let s = f.sleepAvgHours { tile("bed.double.fill", CoachStyle.sleep, L("Sleep (14-night avg)", "שינה (ממוצע 14 לילות)"), s.clean, L("h", "ש׳")) }
                     if let l = f.longestRun30Km { tile("chart.line.uptrend.xyaxis", Theme.run, L("Longest run (30 days)", "הריצה הארוכה (30 יום)"), dist(l), unit) }
                 }
-                if let v = f.vdot, v.source == "best_run", let km = v.distanceKm, let s = v.seconds {
+                if let v = f.vdot, v.source == "best_run" || v.source == "best_run_vo2max", let km = v.distanceKm, let s = v.seconds {
                     Label(L("Best recent effort: \(dist(km)) \(unit) in \(fmtDuration(s))", "המאמץ הטוב האחרון: \(dist(km)) \(unit) ב-\(fmtDuration(s))"), systemImage: "trophy.fill")
                         .font(.subheadline.weight(.medium)).padding(12).frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 16, style: .continuous)).padding(.top, 10)
@@ -1015,7 +1200,7 @@ private struct OBSports: View {
                     }
                     Spacer(minLength: 0)
                     Stepper(value: Binding(get: { n }, set: {
-                        model.a.setIn("sport_mix", [s, "sessions"], .number(Double($0)))
+                        if s == "strength" { model.a.setStrengthSessions($0) } else { model.a.setIn("sport_mix", [s, "sessions"], .number(Double($0))) }
                         model.prefilled.remove("sport_mix")
                     }), in: 0...7) {
                         Text("\(n)").font(.title2.weight(.bold)).monospacedDigit().foregroundStyle(n > 0 ? sportColor(s) : .secondary)
@@ -1142,6 +1327,7 @@ private struct OBFitness: View {
                 }
                 .obCard(22)
             }
+            OBRunGoals(model: model)
         }
     }
     private func edit(_ path: [String], _ v: JSONValue) {
@@ -1151,6 +1337,7 @@ private struct OBFitness: View {
     private func sourceName(_ s: String) -> String {
         switch s {
         case "best_run": L("best recent run", "הריצה הטובה האחרונה")
+        case "best_run_vo2max": L("best recent run weighed with Garmin VO2max", "הריצה הטובה האחרונה בשקלול VO2max של Garmin")
         case "garmin_vo2max": L("Garmin VO2max", "VO2max של Garmin")
         default: L("your race", "התחרות שלך")
         }
@@ -1189,6 +1376,167 @@ private struct OBFitness: View {
             Slider(value: Binding(get: { km }, set: { edit([key], .number($0.rounded())) }), in: range, step: 1).tint(.green)
                 .accessibilityLabel(Text(label))
                 .accessibilityValue(Text(shown))
+        }
+    }
+}
+
+/// Running step additions (planner-performance): pace vs completion, extra run targets, preferred quality workouts.
+private struct OBRunGoals: View {
+    var model: CoachOnboardingModel
+    var body: some View {
+        let targets = model.a.runTargets
+        let hasSub20 = targets.contains { $0["distanceKm"]?.number == 5 && $0["targetSeconds"]?.intValue == 1199 }
+        VStack(alignment: .leading, spacing: 10) {
+            OBLabel(text: L("Your running goal", "מטרת הריצה שלך"))
+            Toggle(isOn: Binding(get: { model.a.string("run_goal_mode") == "pace" }, set: { model.a.set("run_goal_mode", .string($0 ? "pace" : "auto")) })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L("I can already finish this distance; I want a faster time", "אני כבר יכול לסיים את המרחק; אני רוצה זמן מהיר יותר")).font(.headline)
+                    Text(L("The coach adds quality runs for pace instead of building easy volume first.", "המאמן מוסיף ריצות איכות לקצב במקום לבנות קודם נפח קל."))
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+            .tint(Theme.run)
+            .obCard(22)
+            .accessibilityIdentifier("onboarding.runPace")
+
+            OBLabel(text: L("Extra running targets", "יעדי ריצה נוספים"),
+                    hint: L("Optional. The coach aims your paces at them.", "לא חובה. המאמן מכוון אליהם את הקצבים."))
+            ForEach(Array(targets.enumerated()), id: \.offset) { i, t in targetCard(i, t) }
+            if targets.count < CoachRunText.maxTargets {
+                OBFlow {
+                    if !hasSub20 {
+                        OBChip(title: L("5 km sub-20", "5 ק״מ מתחת ל-20 דק׳"), selected: false, tint: Theme.run) {
+                            if let o = CoachRunText.fiveKSub20.objectValue { setTargets(targets + [o]) }
+                        }
+                    }
+                    OBChip(title: L("Add a target", "הוספת יעד"), selected: false, tint: Theme.run) {
+                        setTargets(targets + [["distanceKm": .number(10), "targetSeconds": .number(3000), "date": .null]])
+                    }
+                }
+            }
+
+            OBLabel(text: L("Preferred workouts", "אימונים מועדפים"), hint: L("None picked = the coach rotates all of them.", "בלי בחירה = המאמן מגוון בין כולם."))
+            OBFlow {
+                ForEach(CoachRunText.workouts, id: \.self) { w in
+                    OBChip(title: CoachRunText.workout(w), selected: model.a.list("run_workouts").contains(w), tint: Theme.run) { model.a.toggle("run_workouts", w) }
+                }
+            }
+        }
+    }
+
+    private func targetCard(_ i: Int, _ t: [String: JSONValue]) -> some View {
+        let imperial = model.a.string("units") == "imperial"
+        let km = t["distanceKm"]?.number
+        let seconds = t["targetSeconds"]?.intValue
+        let today = DateOnly.parse(model.today) ?? Date()
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(L("Target \(i + 1)", "יעד \(i + 1)")).font(.headline)
+                Spacer()
+                Button(role: .destructive) { setTargets(model.a.runTargets.enumerated().filter { $0.offset != i }.map(\.element)) } label: { Image(systemName: "trash") }
+                    .accessibilityLabel(Text(L("Remove target", "הסרת היעד")))
+            }
+            OBFlow {
+                ForEach(OnboardingAnswers.raceDistances, id: \.self) { d in
+                    OBChip(title: distanceName(d), selected: km.map { abs($0 - d) < 0.001 } ?? false, tint: Theme.run) { update(i, "distanceKm", .number(d)) }
+                }
+            }
+            HStack(spacing: 12) {
+                Text(L("Distance in km", "מרחק בק״מ")).font(.subheadline.weight(.medium))
+                Spacer(minLength: 0)
+                TextField("5", value: Binding<Double?>(get: { km }, set: { v in
+                    if let v { update(i, "distanceKm", .number(min(100, max(1, v)))) }
+                }), format: .number)
+                .keyboardType(.decimalPad)
+                .multilineTextAlignment(.trailing)
+                .font(.title3.weight(.bold)).monospacedDigit()
+                .frame(width: 90)
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: 10, style: .continuous))
+                .environment(\.layoutDirection, .leftToRight)
+                .accessibilityLabel(Text(L("Distance in km", "מרחק בק״מ")))
+            }
+            OBTimeWheels(seconds: Binding(get: { seconds }, set: { update(i, "targetSeconds", $0.map { .number(Double($0)) } ?? .null) }))
+            if let s = seconds, let km, km > 0 {
+                Text(L("That's \(CoachRunText.pace(Double(s) / km, imperial: imperial)) \(imperial ? "/mi" : "/km")",
+                       "זה \(CoachRunText.pace(Double(s) / km, imperial: imperial)) \(imperial ? "למייל" : "לק״מ")"))
+                    .font(.headline).foregroundStyle(Theme.run).monospacedDigit()
+            }
+            Toggle(L("By a date", "עד תאריך"), isOn: Binding(get: { t["date"]?.string != nil }, set: { on in
+                let d = Calendar.current.date(byAdding: .day, value: 84, to: today) ?? today
+                update(i, "date", on ? .string(DateOnly.string(d)) : .null)
+            }))
+            .tint(Theme.run)
+            if let d = t["date"]?.string {
+                DatePicker(L("Date", "תאריך"), selection: Binding(get: { DateOnly.parse(d) ?? today }, set: { update(i, "date", .string(DateOnly.string($0))) }),
+                           in: today...(Calendar.current.date(byAdding: .year, value: 2, to: today) ?? today), displayedComponents: .date)
+            }
+            if !CoachRunText.targetOk(t, today: model.today) {
+                Text(L("Needs a distance (1–100 km) and a realistic time (2:30–20:00 per km).", "צריך מרחק (1–100 ק״מ) וזמן הגיוני (2:30–20:00 לק״מ)."))
+                    .font(.footnote).foregroundStyle(.orange)
+            }
+        }
+        .obCard(22)
+    }
+
+    private func setTargets(_ list: [[String: JSONValue]]) { model.a.set("run_targets", .array(list.map { .object($0) })) }
+    private func update(_ i: Int, _ key: String, _ v: JSONValue) {
+        var list = model.a.runTargets
+        guard list.indices.contains(i) else { return }
+        list[i][key] = v
+        setTargets(list)
+    }
+}
+
+/// Strength step addition: how strength days are split, with upper × / lower × counts for the upper/lower split.
+private struct OBStrengthSplit: View {
+    var model: CoachOnboardingModel
+    var body: some View {
+        let split = model.a.split
+        let up = model.a.splitUpper, lo = model.a.splitLower
+        let flex: Bool = { if case .bool(false) = model.a.v["strength_split"]?["lowerFlex"] { return false }; return true }()
+        VStack(alignment: .leading, spacing: 10) {
+            OBLabel(text: L("How to split strength days", "איך לחלק את ימי הכוח"))
+            OBFlow {
+                ForEach(CoachRunText.splits, id: \.self) { s in
+                    OBChip(title: CoachRunText.split(s), selected: split == s, tint: Theme.strength) {
+                        model.splitTouched = true
+                        model.a.setSplit("split", .string(s))
+                    }
+                }
+            }
+            if split == "upper_lower" {
+                VStack(alignment: .leading, spacing: 12) {
+                    counter(L("Upper sessions", "אימוני פלג גוף עליון"), up, (lo == 0 ? 1 : 0)...4) { model.a.setSplit("upper", .number(Double($0))) }
+                    counter(L("Lower sessions", "אימוני רגליים"), lo, (up == 0 ? 1 : 0)...4) { model.a.setSplit("lower", .number(Double($0))) }
+                    Text(flex && lo >= 2 ? L("\(up) upper + \(lo) legs a week (legs may drop to 1)", "\(up) עליון + \(lo) רגליים בשבוע (רגליים יכולות לרדת ל-1)")
+                         : L("\(up + lo) strength sessions a week", "\(up + lo) אימוני כוח בשבוע")).font(.footnote.weight(.semibold)).foregroundStyle(Theme.strength)
+                }
+                .obCard(22)
+            }
+            if split == "upper_lower" || split == "auto" {
+                Toggle(isOn: Binding(get: { flex }, set: { model.splitTouched = true; model.a.setSplit("lowerFlex", .bool($0)) })) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("Legs: 1–2, coach decides", "רגליים: 1–2, המאמן מחליט")).font(.subheadline.weight(.semibold))
+                        Text(L("Keeps 1 leg session when running and basketball already load your legs. Turn off for a fixed number.",
+                               "נשאר אימון רגליים אחד כשהריצה והכדורסל כבר מעמיסים על הרגליים. כבו למספר קבוע.")).font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                .tint(Theme.strength)
+                .obCard(22)
+            }
+        }
+    }
+    private func counter(_ title: String, _ value: Int, _ range: ClosedRange<Int>, _ set: @escaping (Int) -> Void) -> some View {
+        HStack {
+            Text(title).font(.subheadline.weight(.medium))
+            Spacer(minLength: 8)
+            Stepper(value: Binding(get: { value }, set: { model.splitTouched = true; set($0) }), in: range) {
+                Text("\(value)×").font(.title3.weight(.bold)).monospacedDigit().foregroundStyle(Theme.strength)
+            }
+            .fixedSize()
+            .accessibilityLabel(Text(title))
+            .accessibilityValue(Text("\(value)"))
         }
     }
 }
@@ -1243,7 +1591,19 @@ private struct OBHoops: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             OBHeader(title: L("Your basketball week", "שבוע הכדורסל שלך"), subtitle: L("Fixed days stay fixed. The coach plans around them.", "ימים קבועים נשארים קבועים. המאמן מתכנן סביבם."))
-            block("team_games", L("Games", "משחקים"), L("Nothing hard or jumpy in the 24 h before. The day after is recovery.", "שום דבר קשה או קפיצות ב-24 השעות שלפני. היום שאחרי — התאוששות."), Theme.hoops, "trophy.fill")
+            OBLabel(text: L("Do you have upcoming games? Add dates", "יש לך משחקים קרובים? הוסף תאריכים"),
+                    hint: L("Nothing hard or jumpy in the 24 h before. The day after is recovery.", "שום דבר קשה או קפיצות ב-24 השעות שלפני. היום שאחרי — התאוששות."))
+            datedGames
+            Toggle(isOn: Binding(get: { model.weeklyGames }, set: { model.setWeeklyGames($0) })) {
+                Text(L("I play on the same day every week", "אני משחק באותו יום כל שבוע")).font(.headline)
+            }
+            .tint(Theme.hoops)
+            .obCard(20)
+            .padding(.top, 16)
+            .accessibilityIdentifier("onboarding.weeklyGames")
+            if model.weeklyGames {
+                block("team_games", L("Regular weekly games (optional)", "משחקים שבועיים קבועים (לא חובה)"), L("Locked every week, like dated games.", "נעולים בכל שבוע, כמו משחקים לפי תאריך."), Theme.hoops, "trophy.fill")
+            }
             block("team_practices", L("Team practice", "אימוני קבוצה"), L("Counted as basketball sessions; not moved.", "נספרים כאימוני כדורסל; לא זזים."), .orange, "basketball.fill")
             OBLabel(text: L("What to work on in your own sessions", "על מה לעבוד באימונים שלך"))
             OBFlow {
@@ -1253,6 +1613,65 @@ private struct OBHoops: View {
             }
         }
     }
+    /// Dated games: date + time rows (90 min by default), plus the saved games on a redo.
+    @ViewBuilder private var datedGames: some View {
+        let today = DateOnly.parse(model.today) ?? Date()
+        let latest = Calendar.current.date(byAdding: .year, value: 2, to: today) ?? today
+        gamesList(today: today, latest: latest)
+            .onChange(of: model.games) { _, _ in model.gamesChanged() }
+    }
+
+    @ViewBuilder private func gamesList(today: Date, latest: Date) -> some View {
+        VStack(spacing: 10) {
+            if model.redo || !model.savedGames.isEmpty {
+                NavigationLink { CoachGamesView() } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "calendar").foregroundStyle(Theme.hoops).accessibilityHidden(true)
+                        Text(model.savedGames.isEmpty ? L("Manage saved games", "ניהול המשחקים השמורים")
+                             : L("\(model.savedGames.count) upcoming games already saved · Manage", "\(model.savedGames.count) משחקים קרובים כבר שמורים · ניהול"))
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                    }
+                    .padding(12)
+                    .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 16, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("onboarding.manageGames")
+            }
+            ForEach(model.games) { g in
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        DatePicker(L("Date", "תאריך"), selection: Binding(get: { DateOnly.parse(g.date) ?? today }, set: { d in model.updateGame(g.id) { $0.date = DateOnly.string(d) } }),
+                                   in: today...latest, displayedComponents: .date)
+                            .labelsHidden()
+                        DatePicker(L("Start", "התחלה"), selection: Binding(get: { CoachSettingText.date(g.time) }, set: { t in model.updateGame(g.id) { $0.time = CoachSettingText.hhmm(t) } }),
+                                   displayedComponents: .hourAndMinute)
+                            .labelsHidden()
+                        Spacer(minLength: 0)
+                        Button(role: .destructive) { model.games.removeAll { $0.id == g.id } } label: { Image(systemName: "trash") }
+                            .accessibilityLabel(Text(L("Remove game", "הסרת המשחק")))
+                    }
+                    HStack(spacing: 8) {
+                        TextField(L("Opponent (optional)", "יריבה (לא חובה)"), text: Binding(get: { g.opponent ?? "" }, set: { v in model.updateGame(g.id) { $0.opponent = String(v.prefix(60)) } }))
+                            .textFieldStyle(.roundedBorder)
+                        Stepper(value: Binding(get: { g.minutes }, set: { m in model.updateGame(g.id) { $0.minutes = m } }), in: 20...240, step: 15) {
+                            Text(L("\(g.minutes) min", "\(g.minutes) דק׳")).font(.subheadline).monospacedDigit()
+                        }
+                        .fixedSize()
+                        .accessibilityLabel(Text(L("Length", "אורך")))
+                    }
+                }
+                .padding(12).background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 20, style: .continuous))
+            }
+            if model.games.count < 30 {
+                Button { model.addGame() } label: { Label(L("Add a game date", "הוספת תאריך משחק"), systemImage: "plus").frame(maxWidth: .infinity, minHeight: 44) }
+                    .buttonStyle(.bordered).tint(Theme.hoops)
+                    .accessibilityIdentifier("onboarding.addGame")
+            }
+        }
+    }
+
     private func focusName(_ x: String) -> String {
         switch x {
         case "shooting": L("Shooting", "קליעה")
@@ -1599,6 +2018,7 @@ private struct OBGym: View {
                     OBChip(title: prefName(p), selected: model.a.list("strength_prefs").contains(p), tint: Theme.strength) { model.a.toggle("strength_prefs", p) }
                 }
             }
+            OBStrengthSplit(model: model)
         }
     }
     private func equipmentName(_ e: String) -> String {
@@ -1815,6 +2235,19 @@ private struct OBReveal: View {
                     stat(L("Target", "יעד"), g.targetSeconds.map(fmtDuration) ?? "–", Theme.run)
                 }
             }
+            if let f = p.focus {
+                Label(f == "pace" ? L("Training for pace: quality runs lead", "אימון לקצב: ריצות האיכות מובילות")
+                                  : L("Training to finish: easy volume first", "אימון לסיום: קודם נפח קל"),
+                      systemImage: f == "pace" ? "speedometer" : "flag.checkered")
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.run)
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(Theme.run.opacity(0.12), in: .capsule)
+            }
+            if let ts = p.targets, !ts.isEmpty {
+                section(L("Your targets", "היעדים שלך"), "scope", Theme.run) {
+                    ForEach(Array(ts.enumerated()), id: \.offset) { _, t in targetRow(t, unit: unit, imperial: imperial) }
+                }
+            }
             section(L("The road ahead", "הדרך קדימה"), "chart.line.uptrend.xyaxis", .green) {
                 GeometryReader { geo in
                     let total = max(1, p.phases.reduce(0) { $0 + $1.weeks })
@@ -1866,6 +2299,14 @@ private struct OBReveal: View {
                                             }
                                             Text([s.startTime, s.minutes.map { "\(Int($0))′" }, s.km.map { "\($0.clean) km" }].compactMap { $0 }.joined(separator: " · "))
                                                 .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                                            if s.isOwnerRoutine {
+                                                Text(L("Your routine · the coach only schedules it", "השגרה שלך · המאמן רק משבץ"))
+                                                    .font(.caption2.weight(.semibold)).foregroundStyle(Theme.strength)
+                                            }
+                                            if let focus = s.legFocus {
+                                                Text(L("Focus this week: \(focus)", "הדגש השבוע: \(focus)"))
+                                                    .font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                                            }
                                         }
                                         Spacer(minLength: 0)
                                     }
@@ -1892,12 +2333,17 @@ private struct OBReveal: View {
             }
             section(L("Your paces", "הקצבים שלך"), "stopwatch", Theme.run) {
                 if let pc = p.paces {
-                    ForEach([(L("Easy", "קל"), pc.easy), (L("Marathon", "מרתון"), pc.marathon), (L("Threshold", "סף"), pc.threshold), (L("Interval", "אינטרוול"), pc.interval), (L("Repetition", "חזרות"), pc.repetition)], id: \.0) { n, r in
-                        HStack { Text(n); Spacer(); Text(r.map { fmtPace($0, imperial: imperial) }.joined(separator: "–") + " /\(unit)").monospacedDigit().fontWeight(.semibold) }.font(.subheadline)
-                    }
+                    if p.goalPaces != nil { Text(L("Current", "נוכחי")).font(.footnote.weight(.semibold)).foregroundStyle(.secondary) }
+                    paceRows(pc, unit: unit, imperial: imperial)
                     Text(L("From \(paceSource(pc.source)) · VDOT \(pc.vdot.clean)", "לפי \(paceSource(pc.source)) · VDOT \(pc.vdot.clean)")).font(.caption).foregroundStyle(.secondary)
                 } else {
                     Text(L("No paces yet — log a run or add a race time and the coach sets them.", "עדיין אין קצבים — מתעדים ריצה או מוסיפים זמן תחרות.")).font(.subheadline).foregroundStyle(.secondary)
+                }
+                if let gp = p.goalPaces {
+                    Divider()
+                    Text(L("At your goal", "ביעד שלך")).font(.footnote.weight(.semibold)).foregroundStyle(Theme.run)
+                    paceRows(gp, unit: unit, imperial: imperial)
+                    Text(L("VDOT \(gp.vdot.clean) at the goal", "VDOT \(gp.vdot.clean) ביעד")).font(.caption).foregroundStyle(.secondary)
                 }
             }
             section(L("Heart-rate zones", "אזורי דופק"), "heart.fill", CoachStyle.rhr) {
@@ -1931,10 +2377,41 @@ private struct OBReveal: View {
     private func paceSource(_ s: String) -> String {
         switch s {
         case "best_run": L("best recent run", "הריצה הטובה האחרונה")
+        case "best_run_vo2max": L("best recent run weighed with Garmin VO2max", "הריצה הטובה האחרונה בשקלול VO2max של Garmin")
         case "garmin_vo2max": L("Garmin VO2max", "VO2max של Garmin")
         case "race": L("your race", "התחרות שלך")
         default: s
         }
+    }
+
+    @ViewBuilder private func paceRows(_ pc: CoachOnboardingPreview.Paces, unit: String, imperial: Bool) -> some View {
+        ForEach([(L("Easy", "קל"), pc.easy), (L("Marathon", "מרתון"), pc.marathon), (L("Threshold", "סף"), pc.threshold), (L("Interval", "אינטרוול"), pc.interval), (L("Repetition", "חזרות"), pc.repetition)], id: \.0) { n, r in
+            HStack { Text(n); Spacer(); Text(r.map { fmtPace($0, imperial: imperial) }.joined(separator: "–") + " /\(unit)").monospacedDigit().fontWeight(.semibold) }.font(.subheadline)
+        }
+    }
+
+    /// "10 km · by 12 Mar · 45:00" and "now 4:48/km → goal 4:30/km".
+    private func targetRow(_ t: CoachOnboardingPreview.Target, unit: String, imperial: Bool) -> some View {
+        let kind = t.kind == "race" ? L("Race", "תחרות") : L("Target", "יעד")
+        let head = [t.distanceKm.map(distanceName), t.date.map { L("by \(CoachStyle.day($0))", "עד \(CoachStyle.day($0))") },
+                    t.targetSeconds.map { fmtDuration(Int($0.rounded())) }].compactMap { $0 }
+        let perUnit = imperial ? "/mi" : "/km"
+        let now = t.currentPace.map { CoachRunText.pace($0, imperial: imperial) }
+        let goal = t.goalPace.map { CoachRunText.pace($0, imperial: imperial) }
+        return VStack(alignment: .leading, spacing: 3) {
+            Text("\(kind) · \(head.joined(separator: " · "))").font(.subheadline.weight(.semibold))
+            if let now, let goal {
+                Text(L("now \(now)\(perUnit) → goal \(goal)\(perUnit)", "עכשיו \(now) \(imperial ? "למייל" : "לק״מ") ← יעד \(goal) \(imperial ? "למייל" : "לק״מ")"))
+                    .font(.subheadline).monospacedDigit().foregroundStyle(Theme.run)
+            } else if let goal {
+                Text(L("goal \(goal)\(perUnit)", "יעד \(goal) \(imperial ? "למייל" : "לק״מ")")).font(.subheadline).monospacedDigit().foregroundStyle(Theme.run)
+            }
+            if let cs = t.currentSeconds, cs > 0 {
+                Text(L("You'd run about \(fmtDuration(Int(cs.rounded()))) today", "היום היית רץ בערך \(fmtDuration(Int(cs.rounded())))")).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 
     /// "5K on 12 March" for a race, "Built around get fitter" otherwise (web: raceTitle / noRaceTitle).
@@ -2007,6 +2484,61 @@ private struct OBReveal: View {
             return L("Paces come from \(src) (VDOT \(v)).", "הקצבים לפי \(src) (VDOT \(v)).")
         case "paces_missing": return L("No pace data yet: runs are by effort and heart rate for now.", "עדיין אין נתוני קצב: בינתיים לפי תחושה ודופק.")
         case "dropped": return L("\(p["count"]?.intValue ?? 0) session(s) didn't fit your days without breaking a rule.", "\(p["count"]?.intValue ?? 0) אימונים לא נכנסו בלי לשבור כלל.")
+        case "pace_focus":
+            let q = p["quality"]?.intValue ?? 2
+            return L("\(q) quality runs because you're training for pace, not completion", "\(q) ריצות איכות כי אתה מתאמן על קצב, לא רק על סיום")
+        case "completion_focus": return L("Easy volume first: the goal is to finish the distance", "קודם נפח קל: המטרה היא לסיים את המרחק")
+        case "quality_types":
+            let types = (p["types"]?.array ?? []).compactMap(\.string).map(CoachRunText.workout).joined(separator: ", ")
+            return types.isEmpty ? nil : L("This week's quality: \(types)", "האיכות של השבוע: \(types)")
+        case "phase":
+            let ph = p["phase"]?.string ?? ""
+            let base: String = switch ph {
+            case "base": L("Base phase: strides, hills and controlled threshold", "שלב בסיס: סטריידים, עליות וסף מבוקר")
+            case "build": L("Build phase: threshold and VO2max intervals", "שלב בנייה: סף ואינטרוולים של VO2max")
+            case "peak": L("Peak phase: race-specific sessions", "שלב שיא: אימונים ספציפיים לתחרות")
+            case "taper": L("Taper: less volume, the sharpness stays", "הורדת עומס: פחות נפח, החדות נשארת")
+            default: phaseName(ph)
+            }
+            guard let w = p["weeksToRace"]?.intValue else { return base }
+            return base + L(" · \(w) weeks to the race", " · \(w) שבועות לתחרות")
+        case "lower_on_hard_days": return L("Lower body is stacked on hard days (or the day after) to keep easy days easy", "הרגליים צמודות לימים הקשים (או ליום שאחריהם) כדי שהימים הקלים יישארו קלים")
+        case "upper_on_easy_days": return L("Upper body goes with easy days", "פלג גוף עליון משובץ בימים הקלים")
+        case "strength_split":
+            let u = p["upper"]?.intValue ?? 0, l = p["lower"]?.intValue ?? 0
+            return L("Strength: \(u) upper and \(l) lower sessions", "כוח: \(u) אימוני פלג גוף עליון ו-\(l) אימוני רגליים")
+        case "paces_effort":
+            let when = (p["date"]?.string).map(CoachStyle.day) ?? ""
+            let time = (p["seconds"]?.intValue).map(CoachRunText.duration) ?? "–"
+            let ev = p["effortVdot"]?.number?.clean ?? "–"
+            if case .bool(true) = p["blended"] {
+                let vo2 = p["vo2max"]?.number?.clean ?? "–"
+                return L("Set by your \(km("km")) \(unit) in \(time) on \(when) (VDOT \(ev)), moved toward your Garmin VO2max \(vo2): training runs aren't races",
+                         "לפי ה-\(km("km")) \(unit) שרצת ב-\(time) ב-\(when) (VDOT \(ev)), בשקלול ה-VO2max שלך ב-Garmin (\(vo2)): ריצות אימון הן לא תחרות")
+            }
+            return L("Set by your \(km("km")) \(unit) in \(time) on \(when) (VDOT \(ev))", "לפי ה-\(km("km")) \(unit) שרצת ב-\(time) ב-\(when) (VDOT \(ev))")
+        case "volume_baseline":
+            return L("You ran \(km("longestKm")) \(unit) recently, so running starts from \(km("baselineKm")) \(unit) a week (not the \(km("recentKm")) average), up to \(km("budgetKm")) this week",
+                     "רצת לאחרונה \(km("longestKm")) \(unit), אז הריצה מתחילה מ-\(km("baselineKm")) \(unit) בשבוע (לא מהממוצע של \(km("recentKm"))), ועד \(km("budgetKm")) השבוע")
+        case "one_leg_session":
+            return L("1 leg session this week: your legs already get running and basketball load", "אימון רגליים אחד השבוע: הרגליים כבר מקבלות עומס מהריצה ומהכדורסל")
+        case "upper_owner":
+            let n = p["count"]?.intValue ?? 0
+            guard n > 0 else { return nil }
+            return n == 1
+                ? L("Upper body is your own routine: the coach only schedules it and suggests loads", "פלג הגוף העליון הוא השגרה שלך: המאמן רק משבץ ומציע משקלים")
+                : L("Upper body is \(n) of your own routines: the coach only schedules them and suggests loads", "פלג הגוף העליון הוא \(n) מהשגרות שלך: המאמן רק משבץ ומציע משקלים")
+        case "lower_focus":
+            guard let f = p["focus"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !f.isEmpty else { return nil }
+            return L("Legs this week: \(f)", "רגליים השבוע: \(f)")
+        case "ramp_kept_quality":
+            let cap = p["cap"]?.intValue ?? 10
+            return L("Running grows at most \(cap)% (\(km("recentKm")) → \(km("plannedKm")) \(unit)): the easy volume was trimmed, not the quality",
+                     "הריצה עולה עד \(cap)% (\(km("recentKm")) ← \(km("plannedKm")) \(unit)): קיצצנו מהנפח הקל, לא מהאיכות")
+        case "game_dates":
+            let dates = (p["dates"]?.array ?? []).compactMap(\.string).map(CoachStyle.day).joined(separator: ", ")
+            return dates.isEmpty ? nil : L("Planned around your games on \(dates)", "מתוכנן סביב המשחקים שלך ב-\(dates)")
+        case "targets": return L("Paces aim at your targets: current and goal paces below", "הקצבים מכוונים ליעדים שלך: קצב נוכחי וקצב יעד למטה")
         default: return nil
         }
     }
@@ -2050,11 +2582,13 @@ private struct OnboardingTweakSheet: View {
         for (d, on) in days { model.a.setIn("available_days", [d, "available"], .bool(on)) }
         if volume != 0 {
             for s in ["run", "strength"] where model.a.sessions(s) > 0 || volume > 0 {
-                model.a.setIn("sport_mix", [s, "sessions"], .number(Double(max(0, min(7, model.a.sessions(s) + volume)))))
+                let n = max(0, min(7, model.a.sessions(s) + volume))
+                if s == "strength" { model.a.setStrengthSessions(n) } else { model.a.setIn("sport_mix", [s, "sessions"], .number(Double(n))) }
             }
         }
         let body = model.a.draft(today: model.today)
-        Task { try? await CoachAPI.saveOnboardingProgress(step: OnboardingStep.reveal.rawValue, answers: body) }
+        let typed = model.games
+        Task { try? await CoachAPI.saveOnboardingProgress(step: OnboardingStep.reveal.rawValue, answers: body, games: typed) }
         Task { await model.runPreview() }
         dismiss()
     }

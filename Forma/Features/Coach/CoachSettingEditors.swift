@@ -94,7 +94,7 @@ struct CoachSettingRow: View {
             let lo = Int(def.min ?? 0)
             let hi = Int(def.max ?? 100)
             Stepper(value: Binding(get: { current?.intValue ?? lo }, set: { value = .number(Double($0)) }), in: lo...max(lo, hi)) {
-                LabeledContent(def.title) { Text("\(current?.intValue ?? lo)").monospacedDigit() }
+                LabeledContent(def.title) { Text(intText(current?.intValue ?? lo)).monospacedDigit() }
             }
         case "text":
             LabeledContent(def.title) {
@@ -128,6 +128,14 @@ struct CoachSettingRow: View {
             NavigationLink { CoachInjuriesEditor(title: def.title, value: Binding(get: { current }, set: { value = $0 })) } label: {
                 LabeledContent(def.title) { Text(summary).lineLimit(1) }
             }
+        case "runTargets":
+            NavigationLink { CoachRunTargetsEditor(title: def.title, value: Binding(get: { current }, set: { value = $0 })) } label: {
+                LabeledContent(def.title) { Text(summary).lineLimit(1) }
+            }
+        case "strengthSplit":
+            NavigationLink { CoachStrengthSplitEditor(def: def, value: Binding(get: { current }, set: { value = $0 })) } label: {
+                LabeledContent(def.title) { Text(summary).lineLimit(1) }
+            }
         case "raceTarget", "fitness":
             NavigationLink { CoachObjectFieldsEditor(def: def, value: Binding(get: { current }, set: { value = $0 })) } label: {
                 LabeledContent(def.title) { Text(objectSummary).lineLimit(1) }
@@ -136,6 +144,11 @@ struct CoachSettingRow: View {
             // A setting type this app version doesn't know: show it, read-only.
             LabeledContent(def.title) { Text(current?.displayText ?? "–").lineLimit(2) }
         }
+    }
+
+    /// An int setting's value, with its unit where the key has one ("45 min" for the leg session length).
+    private func intText(_ n: Int) -> String {
+        def.key.hasSuffix("_minutes") ? CoachL10n.pick("\(n) min", "\(n) דק׳") : "\(n)"
     }
 
     /// "21.1 km · 12 Mar · 1:45:00" for a race; the source for fitness.
@@ -155,6 +168,8 @@ struct CoachSettingRow: View {
         switch def.type {
         case "multi", "order":
             let items = (v.array ?? []).compactMap(\.string)
+            // Empty leg focus means a balanced session, not "nothing".
+            if items.isEmpty && def.key == "lower_focus" { return CoachL10n.pick("Balanced", "מאוזן") }
             if items.isEmpty { return String(localized: "None") }
             return items.map { s in def.options.first { $0.value == s }?.title ?? s }.joined(separator: ", ")
         case "sportMix":
@@ -171,6 +186,11 @@ struct CoachSettingRow: View {
         case "injuries":
             let n = v.array?.count ?? 0
             return n == 0 ? String(localized: "None") : String(localized: "\(n) flagged")
+        case "runTargets":
+            let list = (v.array ?? []).compactMap(\.objectValue)
+            return list.isEmpty ? CoachL10n.pick("None", "אין") : list.map(CoachRunText.targetTitle).joined(separator: ", ")
+        case "strengthSplit":
+            return CoachRunText.splitSummary(v, options: def.options)
         default:
             return v.displayText
         }
@@ -518,5 +538,247 @@ struct CoachObjectFieldsEditor: View {
                 .keyboardType(.decimalPad)
                 .multilineTextAlignment(.trailing)
         }
+    }
+}
+
+// MARK: - Running targets + strength split (planner-performance settings)
+
+/// Copy and formatting shared by the run-target / strength-split editors, onboarding and the plan preview.
+enum CoachRunText {
+    /// The workouts an athlete can prefer (`run_workouts` options).
+    static let workouts = ["norwegian_4x4", "threshold", "tempo", "vo2_intervals", "hills"]
+    /// `strength_split.split` values.
+    static let splits = ["auto", "upper_lower", "full_body", "ppl"]
+    static let maxTargets = 5
+
+    /// The quick-add target: 5 km in 19:59.
+    static let fiveKSub20: JSONValue = .object(["distanceKm": .number(5), "targetSeconds": .number(1199), "date": .null])
+
+    /// "19:59" / "1:45:00".
+    static func duration(_ s: Int) -> String {
+        let h = s / 3600, m = (s % 3600) / 60, sec = s % 60
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, sec) : String(format: "%d:%02d", m, sec)
+    }
+
+    /// Seconds per km → "4:00" (per mile when imperial).
+    static func pace(_ secPerKm: Double, imperial: Bool = false) -> String {
+        let s = Int((imperial ? secPerKm * 1.609344 : secPerKm).rounded())
+        return String(format: "%d:%02d", s / 60, s % 60)
+    }
+
+    /// 2:30–20:00 per km, the server's sanity range for a target.
+    static func paceOk(seconds: Int, km: Double) -> Bool {
+        km > 0 && Double(seconds) / km >= 150 && Double(seconds) / km <= 1200
+    }
+
+    /// A target the server will accept: distance 1–100 km, a realistic time, no date in the past.
+    static func targetOk(_ t: [String: JSONValue], today: String) -> Bool {
+        guard let km = t["distanceKm"]?.number, km >= 1, km <= 100,
+              let s = t["targetSeconds"]?.intValue, s > 0, paceOk(seconds: s, km: km) else { return false }
+        if let d = t["date"]?.string, d < today { return false }
+        return true
+    }
+
+    /// "5 km · 19:59" (plus the date when there is one).
+    @MainActor static func targetTitle(_ t: [String: JSONValue]) -> String {
+        let parts = [t["distanceKm"]?.number.map { CoachL10n.pick("\($0.clean) km", "\($0.clean) ק״מ") },
+                     t["targetSeconds"]?.intValue.map(duration),
+                     t["date"]?.string.map(CoachStyle.day)].compactMap { $0 }
+        return parts.isEmpty ? CoachL10n.pick("Target", "יעד") : parts.joined(separator: " · ")
+    }
+
+    @MainActor static func workout(_ k: String) -> String {
+        switch k {
+        case "norwegian_4x4": CoachL10n.pick("Norwegian 4x4", "נורווגי 4x4")
+        case "threshold": CoachL10n.pick("Threshold intervals", "אינטרוולים בסף")
+        case "sub_threshold": CoachL10n.pick("Sub-threshold", "מתחת לסף")
+        case "tempo": CoachL10n.pick("Tempo run", "ריצת טמפו")
+        case "vo2_intervals": CoachL10n.pick("VO2max intervals", "אינטרוולים VO2max")
+        case "hills": CoachL10n.pick("Hills", "עליות")
+        case "strides": CoachL10n.pick("Strides", "סטריידים")
+        case "5k_specific": CoachL10n.pick("5K-specific", "ספציפי ל-5 ק״מ")
+        case "hm_specific": CoachL10n.pick("Half-marathon-specific", "ספציפי לחצי מרתון")
+        case "progression": CoachL10n.pick("Progression run", "ריצה מתגברת")
+        default: k.replacingOccurrences(of: "_", with: " ")
+        }
+    }
+
+    @MainActor static func split(_ k: String) -> String {
+        switch k {
+        case "upper_lower": CoachL10n.pick("Upper / lower", "עליון-תחתון")
+        case "full_body": CoachL10n.pick("Full body", "כל הגוף")
+        case "ppl": CoachL10n.pick("Push / pull / legs", "דחיפה-משיכה-רגליים")
+        default: CoachL10n.pick("Automatic", "אוטומטי")
+        }
+    }
+
+    /// "Upper / lower · 2 + 2" or the split's name.
+    @MainActor static func splitSummary(_ v: JSONValue, options: [CoachSettingOption]) -> String {
+        let split = v["split"]?.string ?? "auto"
+        let name = options.first { $0.value == split }?.title ?? Self.split(split)
+        guard split == "upper_lower" else { return name }
+        let lower = v["lower"]?.intValue ?? 0
+        let flex: Bool = { if case .bool(false) = v["lowerFlex"] { return false }; return true }()
+        return "\(name) · \(v["upper"]?.intValue ?? 0) + \(flex && lower >= 2 ? "1–\(lower)" : "\(lower)")"
+    }
+}
+
+/// h:m:s wheels for a target time (nil = no time).
+struct CoachTimeWheels: View {
+    @Binding var seconds: Int?
+    var body: some View {
+        let s = seconds ?? 0
+        HStack(spacing: 0) {
+            wheel(0...9, s / 3600, CoachL10n.pick("h", "ש׳")) { seconds = nz($0 * 3600 + (s % 3600)) }
+            wheel(0...59, (s % 3600) / 60, CoachL10n.pick("min", "דק׳")) { seconds = nz((s / 3600) * 3600 + $0 * 60 + s % 60) }
+            wheel(0...59, s % 60, CoachL10n.pick("sec", "שנ׳")) { seconds = nz(s - s % 60 + $0) }
+        }
+        .frame(height: 130)
+        .environment(\.layoutDirection, .leftToRight)
+    }
+    private func nz(_ n: Int) -> Int? { n == 0 ? nil : n }
+    private func wheel(_ range: ClosedRange<Int>, _ value: Int, _ unit: String, _ set: @escaping (Int) -> Void) -> some View {
+        Picker(unit, selection: Binding(get: { value }, set: set)) {
+            ForEach(range, id: \.self) { Text(String(format: "%02d", $0)).monospacedDigit().tag($0) }
+        }
+        .pickerStyle(.wheel)
+        .overlay(alignment: .trailing) { Text(unit).font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.trailing, 6) }
+    }
+}
+
+/// `run_targets`: up to 5 extra goals, each { distanceKm, targetSeconds, date | null }. The server validates the list.
+struct CoachRunTargetsEditor: View {
+    let title: String
+    @Binding var value: JSONValue?
+
+    private var targets: [[String: JSONValue]] { (value?.array ?? []).compactMap(\.objectValue) }
+    private var today: Date { DateOnly.parse(DateOnly.today) ?? Date() }
+    private var latest: Date { Calendar.current.date(byAdding: .year, value: 2, to: today) ?? today }
+
+    var body: some View {
+        Form {
+            if targets.isEmpty {
+                Section {
+                    Text(CoachL10n.pick("No extra targets. Add one, e.g. 5 km under 20 minutes, and the coach aims your paces at it.",
+                                        "אין יעדים נוספים. אפשר להוסיף, למשל 5 ק״מ מתחת ל-20 דקות, והמאמן יכוון אליו את הקצבים."))
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+            ForEach(Array(targets.enumerated()), id: \.offset) { i, t in
+                Section(CoachL10n.pick("Target \(i + 1)", "יעד \(i + 1)")) {
+                    LabeledContent(CoachL10n.pick("Distance (km)", "מרחק (ק״מ)")) {
+                        TextField("5", value: Binding<Double?>(get: { t["distanceKm"]?.number }, set: { v in
+                            update(i, "distanceKm", v.map { .number(min(100, max(1, $0))) } ?? .null)
+                        }), format: .number)
+                        .keyboardType(.decimalPad)
+                        .multilineTextAlignment(.trailing)
+                        .environment(\.layoutDirection, .leftToRight)
+                    }
+                    CoachTimeWheels(seconds: Binding(get: { t["targetSeconds"]?.intValue }, set: { update(i, "targetSeconds", $0.map { .number(Double($0)) } ?? .null) }))
+                    if let s = t["targetSeconds"]?.intValue, let km = t["distanceKm"]?.number, km > 0 {
+                        LabeledContent(CoachL10n.pick("Pace", "קצב")) {
+                            Text("\(CoachRunText.pace(Double(s) / km)) \(CoachL10n.pick("/km", "לק״מ"))").monospacedDigit()
+                        }
+                    }
+                    Toggle(CoachL10n.pick("By a date", "עד תאריך"), isOn: Binding(get: { t["date"]?.string != nil }, set: { on in
+                        let d = Calendar.current.date(byAdding: .day, value: 84, to: today) ?? today
+                        update(i, "date", on ? .string(DateOnly.string(d)) : .null)
+                    }))
+                    if let d = t["date"]?.string {
+                        DatePicker(CoachL10n.pick("Date", "תאריך"), selection: Binding(get: { DateOnly.parse(d) ?? today }, set: { update(i, "date", .string(DateOnly.string($0))) }),
+                                   in: today...latest, displayedComponents: .date)
+                    }
+                    if !CoachRunText.targetOk(t, today: DateOnly.today) {
+                        Text(CoachL10n.pick("Needs a distance (1–100 km) and a realistic time (2:30–20:00 per km).", "צריך מרחק (1–100 ק״מ) וזמן הגיוני (2:30–20:00 לק״מ)."))
+                            .font(.caption).foregroundStyle(Theme.urgent)
+                    }
+                    Button(role: .destructive) { remove(i) } label: { Label(CoachL10n.pick("Remove target", "הסרת היעד"), systemImage: "trash") }
+                }
+            }
+            if targets.count < CoachRunText.maxTargets {
+                Section {
+                    Button { set(targets + [["distanceKm": .number(10), "targetSeconds": .number(3000), "date": .null]]) } label: {
+                        Label(CoachL10n.pick("Add a target", "הוספת יעד"), systemImage: "plus")
+                    }
+                    Button { if let o = CoachRunText.fiveKSub20.objectValue { set(targets + [o]) } } label: {
+                        Label(CoachL10n.pick("5 km sub-20", "5 ק״מ מתחת ל-20 דק׳"), systemImage: "bolt.fill")
+                    }
+                }
+            }
+        }
+        .navigationTitle(title)
+    }
+
+    private func set(_ list: [[String: JSONValue]]) { value = .array(list.map { .object($0) }) }
+    private func update(_ i: Int, _ key: String, _ v: JSONValue) {
+        var list = targets
+        guard list.indices.contains(i) else { return }
+        list[i][key] = v
+        set(list)
+    }
+    private func remove(_ i: Int) { var list = targets; if list.indices.contains(i) { list.remove(at: i) }; set(list) }
+}
+
+/// `strength_split`: { split, upper, lower }. Upper/lower counts apply to the upper/lower split only; then strength sessions
+/// per week = upper + lower (Settings → Coach keeps `sport_mix.strength.sessions` in step when this is saved).
+struct CoachStrengthSplitEditor: View {
+    let def: CoachSettingDef
+    @Binding var value: JSONValue?
+
+    private var o: [String: JSONValue] {
+        let base = def.defaultValue?.objectValue ?? ["split": .string("auto"), "upper": .number(2), "lower": .number(2)]
+        return base.merging(value?.objectValue ?? [:]) { _, new in new }
+    }
+    private var split: String { o["split"]?.string ?? "auto" }
+    private var upper: Int { o["upper"]?.intValue ?? 2 }
+    private var lower: Int { o["lower"]?.intValue ?? 2 }
+    /// Legs "1–2, coach decides" (default): the coach keeps 1 leg session when running and basketball already load the legs.
+    private var lowerFlex: Bool { if case .bool(false) = o["lowerFlex"] { return false }; return true }
+    private var choices: [(value: String, title: String)] {
+        def.options.isEmpty ? CoachRunText.splits.map { (value: $0, title: CoachRunText.split($0)) } : def.options.map { (value: $0.value, title: $0.title) }
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Picker(def.title, selection: Binding(get: { split }, set: { set("split", .string($0)) })) {
+                    ForEach(choices, id: \.0) { Text($0.title).tag($0.value) }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            }
+            if split == "upper_lower" {
+                Section {
+                    Stepper(value: Binding(get: { upper }, set: { set("upper", .number(Double($0))) }), in: (lower == 0 ? 1 : 0)...4) {
+                        LabeledContent(CoachL10n.pick("Upper sessions", "אימוני פלג גוף עליון")) { Text("\(upper)").monospacedDigit() }
+                    }
+                    Stepper(value: Binding(get: { lower }, set: { set("lower", .number(Double($0))) }), in: (upper == 0 ? 1 : 0)...4) {
+                        LabeledContent(CoachL10n.pick("Lower sessions", "אימוני רגליים")) { Text("\(lower)").monospacedDigit() }
+                    }
+                } footer: {
+                    Text(lowerFlex && lower >= 2
+                         ? CoachL10n.pick("\(upper) upper + \(lower) legs a week (legs may drop to 1). Saving also updates your sports mix.",
+                                          "\(upper) עליון + \(lower) רגליים בשבוע (רגליים יכולות לרדת ל-1). השמירה מעדכנת גם את תמהיל הענפים.")
+                         : CoachL10n.pick("\(upper + lower) strength sessions a week. Saving also updates your sports mix.",
+                                          "\(upper + lower) אימוני כוח בשבוע. השמירה מעדכנת גם את תמהיל הענפים."))
+                }
+            }
+            if split == "upper_lower" || split == "auto" {
+                Section {
+                    Toggle(CoachL10n.pick("Legs: 1–2, coach decides", "רגליים: 1–2, המאמן מחליט"),
+                           isOn: Binding(get: { lowerFlex }, set: { set("lowerFlex", .bool($0)) }))
+                } footer: {
+                    Text(CoachL10n.pick("Keeps 1 leg session when running and basketball already load your legs. Turn off for a fixed number.",
+                                        "נשאר אימון רגליים אחד כשהריצה והכדורסל כבר מעמיסים על הרגליים. כבו למספר קבוע."))
+                }
+            }
+        }
+        .navigationTitle(def.title)
+    }
+
+    private func set(_ key: String, _ v: JSONValue) {
+        var next = o
+        next[key] = v
+        value = .object(next)
     }
 }

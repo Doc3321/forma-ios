@@ -294,6 +294,12 @@ struct CoachSessionView: Decodable, Sendable, Hashable, Identifiable {
     var customWorkoutId: String?
     var workout: WorkoutDoc?
     var adjustment: String?
+    /// The owner's own routine this (upper-body strength) slot runs; the coach only schedules it.
+    var templateId: String?
+    /// "upper" | "lower" | "full" for strength sessions.
+    var region: String?
+    /// The weekly focus line of a coach-designed leg session.
+    var focus: String?
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -314,9 +320,21 @@ struct CoachSessionView: Decodable, Sendable, Hashable, Identifiable {
         customWorkoutId = try c.decodeIfPresent(String.self, forKey: .customWorkoutId)
         workout = try? c.decodeIfPresent(WorkoutDoc.self, forKey: .workout)
         adjustment = try c.decodeIfPresent(String.self, forKey: .adjustment)
+        templateId = try? c.decodeIfPresent(String.self, forKey: .templateId)
+        region = try? c.decodeIfPresent(String.self, forKey: .region)
+        focus = try? c.decodeIfPresent(String.self, forKey: .focus)
     }
     enum CodingKeys: String, CodingKey {
         case id, source, date, startTime, sport, intent, title, minutes, km, hard, locked, status, plyoContacts, customWorkoutId, workout, adjustment
+        case templateId, region, focus
+    }
+
+    /// An upper-body slot that runs one of the owner's routines (the coach only schedules it).
+    var isOwnerRoutine: Bool { templateId != nil }
+    /// The focus line of a coach-designed leg session, when there is one.
+    var legFocus: String? {
+        guard region == "lower", let f = focus?.trimmingCharacters(in: .whitespacesAndNewlines), !f.isEmpty else { return nil }
+        return f
     }
 }
 

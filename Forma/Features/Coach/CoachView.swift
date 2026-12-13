@@ -109,6 +109,8 @@ struct CoachView: View {
     @State private var onboarding = false
     @AppStorage("coach.onboardingSkipped") private var onboardingSkipped = false
     @State private var notOnboarded = false
+    @State private var redo = false
+    @State private var nextGame: CoachGame?
 
     var body: some View {
         ScrollView {
@@ -123,6 +125,7 @@ struct CoachView: View {
                         .tint(CoachStyle.accent)
                         .accessibilityIdentifier("coach.ask")
                         if notOnboarded && !onboardingSkipped { onboardingPrompt }
+                        if let g = nextGame { nextGameRow(g) }
                     }
                     if !s.available {
                         Text("The personal coach is available to this server's owner only.").foregroundStyle(.secondary)
@@ -159,22 +162,57 @@ struct CoachView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    if notOnboarded {
+                        Button { redo = false; onboarding = true } label: { Label("Setup questions", systemImage: "sparkles") }
+                    } else {
+                        // Starts from the saved answers (web: /coach/onboarding?redo=1).
+                        Button { redo = true; onboarding = true } label: {
+                            Label(CoachL10n.pick("Redo coach setup", "להגדיר מחדש את המאמן"), systemImage: "arrow.counterclockwise")
+                        }
+                    }
+                    NavigationLink { CoachGamesView() } label: { Label(CoachL10n.pick("Games", "משחקים"), systemImage: "basketball.fill") }
                     NavigationLink { CoachSettingsView() } label: { Label("Coach settings", systemImage: "gearshape") }
                     NavigationLink { CustomWorkoutsView() } label: { Label("Workout builder", systemImage: "square.stack.3d.up") }
-                    Button { onboarding = true } label: { Label("Setup questions", systemImage: "sparkles") }
                 } label: { Image(systemName: "slider.horizontal.3") }
                 .accessibilityLabel(Text("Coach options"))
+                .accessibilityIdentifier("coach.options")
             }
         }
         .sheet(isPresented: $chatOpen) { CoachChatView() }
-        .fullScreenCover(isPresented: $onboarding, onDismiss: { Task { await checkOnboarded() } }) { CoachOnboardingView { notOnboarded = false } }
+        .fullScreenCover(isPresented: $onboarding, onDismiss: { Task { await checkOnboarded() } }) { CoachOnboardingView(redo: redo) { notOnboarded = false } }
         // Until the coach is set up: a "Set up your coach" card (web: OnboardingPrompt); "Skip for now" hides it on this device.
         .task { await checkOnboarded() }
+        // "Next game" card; re-read on every appear so changes made on the games screen show when navigating back.
+        .onAppear { Task { await loadNextGame() } }
+        .onChange(of: Refresh.shared.tick) { _, _ in Task { await loadNextGame() } }
         .live(status, every: (status.value?.backfilling ?? false) || (status.value?.syncRequested ?? false) ? 5 : 60)
     }
 
     private func checkOnboarded() async {
         if let s = try? await CoachAPI.settings() { notOnboarded = !s.onboarded }
+    }
+
+    private func loadNextGame() async {
+        if let list = try? await CoachAPI.games() { nextGame = list.next }
+    }
+
+    /// "Next game: Thu 15 Dec · 20:00 vs Hapoel" → the games screen.
+    private func nextGameRow(_ g: CoachGame) -> some View {
+        NavigationLink { CoachGamesView() } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "basketball.fill").font(.title3).foregroundStyle(.white)
+                    .frame(width: 40, height: 40).background(Theme.hoops, in: .rect(cornerRadius: 12, style: .continuous))
+                    .accessibilityHidden(true)
+                Text(g.nextText).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.background.secondary, in: .rect(cornerRadius: 18, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("coach.nextGame")
     }
 
     private var onboardingPrompt: some View {
@@ -190,7 +228,7 @@ struct CoachView: View {
                 }
             }
             HStack(spacing: 8) {
-                Button(CoachL10n.pick("Start", "להתחיל")) { onboarding = true }
+                Button(CoachL10n.pick("Start", "להתחיל")) { redo = false; onboarding = true }
                     .buttonStyle(.glassProminent).tint(CoachStyle.accent)
                     .accessibilityIdentifier("coach.onboarding.start")
                 Button(CoachL10n.pick("Skip for now", "דילוג בינתיים")) { onboardingSkipped = true }
