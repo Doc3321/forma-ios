@@ -60,6 +60,7 @@ struct TrainHomeView: View {
         .listStyle(.insetGrouped)
         .navigationTitle("Gym")
         .toolbar {
+            ToolbarItem(placement: .topBarTrailing) { CoachAskButton() }
             ToolbarItem(placement: .primaryAction) {
                 NavigationLink { TrainExercisesView() } label: { Image(systemName: "books.vertical") }
                     .accessibilityLabel("Exercise library")

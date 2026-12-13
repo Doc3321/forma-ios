@@ -41,7 +41,7 @@ final class CoachSettingsModel {
             saved = try await CoachAPI.saveSettings(edits)
             edits = [:]
             fieldErrors = [:]
-            Toaster.shared.show(String(localized: "Coach settings saved"))
+            Toaster.shared.show(CoachL10n.pick("Coach settings saved", "הגדרות המאמן נשמרו"))
             Refresh.shared.bump()
             return true
         } catch let e as APIError {
@@ -77,7 +77,7 @@ struct CoachSettingsView: View {
                 }
             }
             if let groups = model.schema?.groups {
-                Section("Settings") {
+                Section(CoachL10n.pick("Settings", "הגדרות")) {
                     ForEach(groups) { g in
                         NavigationLink { CoachSettingsGroupView(model: model, group: g) } label: {
                             Label(g.localizedTitle, systemImage: Self.symbol(g.id))
@@ -87,19 +87,21 @@ struct CoachSettingsView: View {
             } else if model.error == nil {
                 Section { ProgressView().frame(maxWidth: .infinity) }
             }
+            CoachAIKeySection { Task { status = try? await CoachAPI.status() } }
             Section {
                 NavigationLink { CoachMemoryListView(memories: $memories) } label: {
-                    LabeledContent { Text("\(memories.count)") } label: { Label("What the coach remembers", systemImage: "brain.head.profile") }
+
+                    LabeledContent { Text("\(memories.count)") } label: { Label(CoachL10n.pick("What the coach remembers", "מה המאמן זוכר"), systemImage: "brain.head.profile") }
                 }
             }
             spendSection
         }
         .listStyle(.insetGrouped)
-        .navigationTitle("Coach")
+        .navigationTitle(CoachL10n.pick("Coach", "מאמן"))
         .toolbar {
             if model.dirty {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { Task { await model.save() } }.disabled(model.saving)
+                    Button(CoachL10n.pick("Save", "שמירה")) { Task { await model.save() } }.disabled(model.saving)
                 }
             }
         }
@@ -119,8 +121,8 @@ struct CoachSettingsView: View {
     @ViewBuilder private var spendSection: some View {
         Section {
             if let status {
-                LabeledContent(String(localized: "AI coach")) {
-                    Text(status.enabled ? String(localized: "On") : (status.bannerText ?? String(localized: "Off")))
+                LabeledContent(CoachL10n.pick("AI coach", "מאמן חכם")) {
+                    Text(status.enabled ? CoachL10n.pick("On", "פעיל") : (status.bannerText ?? CoachL10n.pick("Off", "כבוי")))
                         .foregroundStyle(status.enabled ? Theme.ok : CoachStyle.load)
                         .multilineTextAlignment(.trailing)
                 }
@@ -129,7 +131,7 @@ struct CoachSettingsView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .firstTextBaseline) {
                         Text(Self.usd(u.spendUsd)).font(.title2.weight(.bold).monospacedDigit())
-                        if let cap = u.hardCapUsd { Text("of \(Self.usd(cap))").foregroundStyle(.secondary) }
+                        if let cap = u.hardCapUsd { Text(CoachL10n.pick("of \(Self.usd(cap))", "מתוך \(Self.usd(cap))")).foregroundStyle(.secondary) }
                         Spacer()
                         if let m = u.month { Text(m).font(.caption).foregroundStyle(.secondary) }
                     }
@@ -137,7 +139,7 @@ struct CoachSettingsView: View {
                     if let cap = u.hardCapUsd, cap > 0 {
                         ProgressBar(value: u.spendUsd, total: cap, tint: u.softCapUsd.map { u.spendUsd >= $0 } == true ? CoachStyle.load : CoachStyle.accent)
                     }
-                    if let soft = u.softCapUsd { Text("Above \(Self.usd(soft)) the coach switches to cheaper models.").font(.caption).foregroundStyle(.secondary) }
+                    if let soft = u.softCapUsd { Text(CoachL10n.pick("Above \(Self.usd(soft)) the coach switches to cheaper models.", "מעל \(Self.usd(soft)) המאמן עובר למודלים זולים יותר.")).font(.caption).foregroundStyle(.secondary) }
                 }
                 .accessibilityElement(children: .combine)
                 if u.days.count > 1 {
@@ -146,16 +148,16 @@ struct CoachSettingsView: View {
                     }
                     .frame(minHeight: 90, idealHeight: 100)
                     .environment(\.layoutDirection, .leftToRight)
-                    .accessibilityLabel(Text("Daily AI spend"))
+                    .accessibilityLabel(Text(CoachL10n.pick("Daily AI spend", "הוצאת AI יומית")))
                 }
                 ForEach(u.byModel) { m in
                     LabeledContent(m.model) { Text("\(m.calls) · \(Self.usd(m.costUsd))").monospacedDigit() }
                         .font(.footnote)
                 }
             } else if status == nil {
-                Text("Spend shows here once the coach has been used.").font(.footnote).foregroundStyle(.secondary)
+                Text(CoachL10n.pick("Spend shows here once the coach has been used.", "ההוצאה תופיע כאן אחרי שימוש במאמן.")).font(.footnote).foregroundStyle(.secondary)
             }
-        } header: { Text("AI spend this month") }
+        } header: { Text(CoachL10n.pick("AI spend this month", "הוצאת AI החודש")) }
     }
 
     static func usd(_ v: Double) -> String { v.formatted(.currency(code: "USD").precision(.fractionLength(2))) }
@@ -190,7 +192,7 @@ struct CoachSettingsGroupView: View {
         .toolbar {
             if model.dirty {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { Task { await model.save() } }.disabled(model.saving)
+                    Button(CoachL10n.pick("Save", "שמירה")) { Task { await model.save() } }.disabled(model.saving)
                 }
             }
         }
@@ -208,8 +210,8 @@ struct CoachMemoryListView: View {
     var body: some View {
         List {
             if memories.isEmpty {
-                EmptyState(symbol: "brain", title: String(localized: "Nothing remembered yet"),
-                           detail: String(localized: "When you tell the coach a preference, it shows up here and you can change or delete it."))
+                EmptyState(symbol: "brain", title: CoachL10n.pick("Nothing remembered yet", "עדיין לא נשמר כלום"),
+                           detail: CoachL10n.pick("When you tell the coach a preference, it shows up here and you can change or delete it.", "כשמספרים למאמן על העדפה, היא מופיעה כאן ואפשר לשנות או למחוק אותה."))
             }
             ForEach(memories) { m in
                 Button {
@@ -219,31 +221,31 @@ struct CoachMemoryListView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(m.title).font(.body.weight(.semibold)).foregroundStyle(.primary)
                         Text(m.valueText).font(.subheadline).foregroundStyle(.primary)
-                        let meta = [m.source.map(Self.sourceTitle), m.evidence, m.lastUsedAt.map { String(localized: "used \($0.ago)") }].compactMap { $0 }
+                        let meta = [m.source.map(Self.sourceTitle), m.evidence, m.lastUsedAt.map { CoachL10n.pick("used \($0.ago)", "בשימוש \($0.ago)") }].compactMap { $0 }
                         if !meta.isEmpty { Text(meta.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
                     }
                 }
-                .accessibilityHint(Text("Edit this memory"))
+                .accessibilityHint(Text(CoachL10n.pick("Edit this memory", "עריכת הזיכרון")))
                 .swipeActions {
-                    Button(role: .destructive) { delete(m) } label: { Label("Delete", systemImage: "trash") }
+                    Button(role: .destructive) { delete(m) } label: { Label(CoachL10n.pick("Delete", "מחיקה"), systemImage: "trash") }
                 }
             }
         }
-        .navigationTitle("What the coach remembers")
+        .navigationTitle(CoachL10n.pick("What the coach remembers", "מה המאמן זוכר"))
         .refreshable { memories = (try? await CoachAPI.memories()) ?? memories }
-        .alert("Edit memory", isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
-            TextField("Value", text: $text)
-            Button("Save") { if let m = editing { save(m) } }
-            Button("Delete", role: .destructive) { if let m = editing { delete(m) } }
-            Button("Cancel", role: .cancel) {}
+        .alert(CoachL10n.pick("Edit memory", "עריכת זיכרון"), isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
+            TextField(CoachL10n.pick("Value", "ערך"), text: $text)
+            Button(CoachL10n.pick("Save", "שמירה")) { if let m = editing { save(m) } }
+            Button(CoachL10n.pick("Delete", "מחיקה"), role: .destructive) { if let m = editing { delete(m) } }
+            Button(CoachL10n.pick("Cancel", "ביטול"), role: .cancel) {}
         } message: { Text(editing?.title ?? "") }
     }
 
     static func sourceTitle(_ s: String) -> String {
         switch s {
-        case "chat": String(localized: "from chat")
-        case "settings": String(localized: "from settings")
-        default: String(localized: "inferred")
+        case "chat": CoachL10n.pick("from chat", "מהצ'אט")
+        case "settings": CoachL10n.pick("from settings", "מההגדרות")
+        default: CoachL10n.pick("inferred", "הוסק")
         }
     }
 
@@ -256,7 +258,7 @@ struct CoachMemoryListView: View {
         default: .string(raw)
         }
         Task {
-            await Toaster.shared.run(String(localized: "Memory updated")) {
+            await Toaster.shared.run(CoachL10n.pick("Memory updated", "הזיכרון עודכן")) {
                 try await CoachAPI.updateMemory(m.id, value: value)
                 memories = (try? await CoachAPI.memories()) ?? memories
             }
@@ -265,7 +267,7 @@ struct CoachMemoryListView: View {
 
     private func delete(_ m: CoachMemory) {
         Task {
-            await Toaster.shared.run(String(localized: "Forgotten")) {
+            await Toaster.shared.run(CoachL10n.pick("Forgotten", "נשכח")) {
                 try await CoachAPI.deleteMemory(m.id)
                 memories.removeAll { $0.id == m.id }
             }

@@ -92,7 +92,7 @@ struct WatchSettingsView: View {
         List {
             if let s = status.value {
                 if !s.available {
-                    Text("The watch app is available to this server's owner.").foregroundStyle(.secondary)
+                    Text(CoachL10n.pick("The watch app is available to this server's owner.", "אפליקציית השעון זמינה לבעלים של השרת הזה.")).foregroundStyle(.secondary)
                 } else {
                     pairSection
                     devicesSection(s.devices)
@@ -105,22 +105,22 @@ struct WatchSettingsView: View {
                 ProgressView()
             }
         }
-        .navigationTitle("Watch")
+        .navigationTitle(CoachL10n.pick("Watch", "שעון"))
         .live(status, every: (status.value?.intervals.syncRequested ?? false) ? 4 : 30)
-        .confirmationDialog("Revoke this watch?", isPresented: Binding(get: { revoking != nil }, set: { if !$0 { revoking = nil } }), titleVisibility: .visible) {
-            Button("Revoke access", role: .destructive) {
+        .confirmationDialog(CoachL10n.pick("Revoke this watch?", "לבטל את הגישה של השעון?"), isPresented: Binding(get: { revoking != nil }, set: { if !$0 { revoking = nil } }), titleVisibility: .visible) {
+            Button(CoachL10n.pick("Revoke access", "לבטל את הגישה"), role: .destructive) {
                 guard let d = revoking else { return }
-                Task { await Toaster.shared.run(String(localized: "Watch revoked")) { try await API.shared.delete("/api/watch/devices/\(d.id)") } }
+                Task { await Toaster.shared.run(CoachL10n.pick("Watch revoked", "הגישה של השעון בוטלה")) { try await API.shared.delete("/api/watch/devices/\(d.id)") } }
             }
         } message: {
-            Text("The watch can't reach FORMA any more. Pair it again with a new code.")
+            Text(CoachL10n.pick("The watch can't reach FORMA any more. Pair it again with a new code.", "השעון כבר לא יכול להתחבר ל-FORMA. מצמדים אותו שוב עם קוד חדש."))
         }
-        .confirmationDialog("Disconnect intervals.icu?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
-            Button("Disconnect", role: .destructive) {
-                Task { await Toaster.shared.run(String(localized: "intervals.icu disconnected")) { try await API.shared.delete("/api/watch/intervals") } }
+        .confirmationDialog(CoachL10n.pick("Disconnect intervals.icu?", "לנתק את intervals.icu?"), isPresented: $confirmDisconnect, titleVisibility: .visible) {
+            Button(CoachL10n.pick("Disconnect", "ניתוק"), role: .destructive) {
+                Task { await Toaster.shared.run(CoachL10n.pick("intervals.icu disconnected", "intervals.icu נותק")) { try await API.shared.delete("/api/watch/intervals") } }
             }
         } message: {
-            Text("FORMA forgets the key. Workouts already on intervals.icu stay there.")
+            Text(CoachL10n.pick("FORMA forgets the key. Workouts already on intervals.icu stay there.", "FORMA שוכח את המפתח. אימונים שכבר ב-intervals.icu נשארים שם."))
         }
     }
 
@@ -141,10 +141,10 @@ struct WatchSettingsView: View {
                 .autocorrectionDisabled()
                 .font(.title2.monospaced().weight(.semibold))
                 .multilineTextAlignment(.center)
-            TextField("Name (optional)", text: $name)
+            TextField(CoachL10n.pick("Name (optional)", "שם (לא חובה)"), text: $name)
             if let pairError { Text(pairError).font(.footnote).foregroundStyle(Theme.urgent) }
             Button { pair() } label: {
-                Group { if pairing { ProgressView().tint(.white) } else { Text("Pair").font(.headline) } }
+                Group { if pairing { ProgressView().tint(.white) } else { Text(CoachL10n.pick("Pair", "צימוד")).font(.headline) } }
                     .frame(maxWidth: .infinity).padding(.vertical, 6)
             }
             .buttonStyle(.glassProminent)
@@ -152,14 +152,14 @@ struct WatchSettingsView: View {
             .disabled(pairing || code.count < 6)
             .listRowSeparator(.hidden)
         } header: {
-            Text("Pair a watch")
+            Text(CoachL10n.pick("Pair a watch", "צימוד שעון"))
         }
     }
 
     private static let pairSteps = [
-        String(localized: "Install FORMA on your watch from Connect IQ."),
-        String(localized: "Open it: the watch shows a 6-character code."),
-        String(localized: "Type the code here. The watch connects within a few seconds."),
+        CoachL10n.pick("Install FORMA on your watch from Connect IQ.", "מתקינים את FORMA בשעון מ-Connect IQ."),
+        CoachL10n.pick("Open it: the watch shows a 6-character code.", "פותחים אותה: השעון מציג קוד של 6 תווים."),
+        CoachL10n.pick("Type the code here. The watch connects within a few seconds.", "מקלידים את הקוד כאן. השעון מתחבר תוך כמה שניות."),
     ]
 
     private func stepRow(_ i: Int, _ step: String) -> some View {
@@ -174,7 +174,7 @@ struct WatchSettingsView: View {
     private func pair() {
         pairError = nil
         guard Self.isComplete(code) else {
-            pairError = String(localized: "Codes have 6 letters and digits.")
+            pairError = CoachL10n.pick("Codes have 6 letters and digits.", "לקוד יש 6 אותיות וספרות.")
             return
         }
         pairing = true
@@ -184,7 +184,7 @@ struct WatchSettingsView: View {
                 _ = try await API.shared.post("/api/watch/pairings/claim", ClaimBody(code: code, name: trimmed.isEmpty ? nil : trimmed), as: ClaimResult.self)
                 code = ""
                 name = ""
-                Toaster.shared.show(String(localized: "Code accepted. Your watch finishes pairing in a few seconds."))
+                Toaster.shared.show(CoachL10n.pick("Code accepted. Your watch finishes pairing in a few seconds.", "הקוד התקבל. השעון יסיים את הצימוד בעוד כמה שניות."))
                 Refresh.shared.bump()
             } catch let e as APIError {
                 pairError = Self.pairErrorText(e)
@@ -197,10 +197,10 @@ struct WatchSettingsView: View {
 
     private static func pairErrorText(_ e: APIError) -> String {
         switch e.code {
-        case "code_invalid": return String(localized: "Codes have 6 letters and digits.")
-        case "code_not_found": return String(localized: "No watch is showing that code. Check it, or open FORMA on the watch for a new one.")
-        case "too_many_devices": return String(localized: "You have 5 watches paired. Revoke one first.")
-        case "name_invalid": return String(localized: "Use up to 40 characters for the name.")
+        case "code_invalid": return CoachL10n.pick("Codes have 6 letters and digits.", "לקוד יש 6 אותיות וספרות.")
+        case "code_not_found": return CoachL10n.pick("No watch is showing that code. Check it, or open FORMA on the watch for a new one.", "אף שעון לא מציג את הקוד הזה. בדקו אותו, או פתחו את FORMA בשעון לקוד חדש.")
+        case "too_many_devices": return CoachL10n.pick("You have 5 watches paired. Revoke one first.", "יש לכם 5 שעונים מצומדים. בטלו אחד קודם.")
+        case "name_invalid": return CoachL10n.pick("Use up to 40 characters for the name.", "עד 40 תווים לשם.")
         default: return e.message
         }
     }
@@ -208,16 +208,16 @@ struct WatchSettingsView: View {
     // MARK: Devices and results
 
     private func lastSeen(_ d: Date?) -> String {
-        guard let d else { return String(localized: "Not seen yet") }
-        if Date.now.timeIntervalSince(d) < 120 { return String(localized: "Active now") }
-        return String(localized: "Seen \(d.formatted(.relative(presentation: .named)))")
+        guard let d else { return CoachL10n.pick("Not seen yet", "עדיין לא נראה") }
+        if Date.now.timeIntervalSince(d) < 120 { return CoachL10n.pick("Active now", "פעיל עכשיו") }
+        return CoachL10n.pick("Seen \(d.formatted(.relative(presentation: .named)))", "נראה \(d.formatted(.relative(presentation: .named)))")
     }
 
     @ViewBuilder private func devicesSection(_ devices: [WatchDeviceInfo]) -> some View {
         let active = devices.filter { $0.state == "Active" }
         let revoked = devices.filter { $0.state == "Revoked" }
         Section {
-            if active.isEmpty { Text("No watches paired yet.").foregroundStyle(.secondary) }
+            if active.isEmpty { Text(CoachL10n.pick("No watches paired yet.", "עדיין אין שעונים מצומדים.")).foregroundStyle(.secondary) }
             ForEach(active) { d in
                 VStack(alignment: .leading, spacing: 2) {
                     Text(d.name).font(.headline)
@@ -226,52 +226,52 @@ struct WatchSettingsView: View {
                     Text(verbatim: "····\(d.tokenLast4)").font(.caption.monospaced()).foregroundStyle(.secondary)
                 }
                 .swipeActions {
-                    Button("Revoke", role: .destructive) { revoking = d }
+                    Button(CoachL10n.pick("Revoke", "ביטול גישה"), role: .destructive) { revoking = d }
                 }
                 .contextMenu {
-                    Button("Revoke", role: .destructive) { revoking = d }
+                    Button(CoachL10n.pick("Revoke", "ביטול גישה"), role: .destructive) { revoking = d }
                 }
             }
         } header: {
-            Text("Watches")
+            Text(CoachL10n.pick("Watches", "שעונים"))
         } footer: {
-            if !revoked.isEmpty { Text("Revoked: \(revoked.map(\.name).joined(separator: ", "))") }
+            if !revoked.isEmpty { Text(CoachL10n.pick("Revoked: \(revoked.map(\.name).joined(separator: ", "))", "בוטל: \(revoked.map(\.name).joined(separator: ", "))")) }
         }
     }
 
     private static func sportName(_ sport: String) -> String {
         switch sport {
-        case "run": return String(localized: "Run")
-        case "ride": return String(localized: "Ride")
-        case "basketball": return String(localized: "Basketball")
-        case "strength": return String(localized: "Strength")
-        case "mobility": return String(localized: "Mobility")
-        default: return String(localized: "Session")
+        case "run": return CoachL10n.pick("Run", "ריצה")
+        case "ride": return CoachL10n.pick("Ride", "רכיבה")
+        case "basketball": return CoachL10n.pick("Basketball", "כדורסל")
+        case "strength": return CoachL10n.pick("Strength", "כוח")
+        case "mobility": return CoachL10n.pick("Mobility", "מוביליטי")
+        default: return CoachL10n.pick("Session", "אימון")
         }
     }
 
     private static func resultState(_ state: String) -> (String, Color) {
         switch state {
-        case "Applied": return (String(localized: "Saved"), Theme.ok)
-        case "Stored": return (String(localized: "Waiting"), CoachStyle.load)
-        default: return (String(localized: "Not matched"), .secondary)
+        case "Applied": return (CoachL10n.pick("Saved", "נשמר"), Theme.ok)
+        case "Stored": return (CoachL10n.pick("Waiting", "ממתין"), CoachStyle.load)
+        default: return (CoachL10n.pick("Not matched", "לא הותאם"), .secondary)
         }
     }
 
     private static func noteText(_ note: String) -> String {
         switch note {
-        case "waiting_for_run": return String(localized: "Waiting for the run to sync from Garmin")
-        case "waiting_for_ride": return String(localized: "Waiting for the ride to sync from Garmin")
-        case "run_never_synced": return String(localized: "The run never arrived from Garmin")
-        case "already_logged": return String(localized: "This session was already logged")
-        case "session_not_found": return String(localized: "The session was moved or removed")
+        case "waiting_for_run": return CoachL10n.pick("Waiting for the run to sync from Garmin", "ממתין שהריצה תסתנכרן מ-Garmin")
+        case "waiting_for_ride": return CoachL10n.pick("Waiting for the ride to sync from Garmin", "ממתין שהרכיבה תסתנכרן מ-Garmin")
+        case "run_never_synced": return CoachL10n.pick("The run never arrived from Garmin", "הריצה לא הגיעה מ-Garmin")
+        case "already_logged": return CoachL10n.pick("This session was already logged", "האימון הזה כבר נרשם")
+        case "session_not_found": return CoachL10n.pick("The session was moved or removed", "האימון הוזז או נמחק")
         default: return note
         }
     }
 
     @ViewBuilder private func resultsSection(_ results: [WatchResultInfo]) -> some View {
-        Section("From the watch") {
-            if results.isEmpty { Text("Sessions you finish on the watch appear here.").foregroundStyle(.secondary) }
+        Section(CoachL10n.pick("From the watch", "מהשעון")) {
+            if results.isEmpty { Text(CoachL10n.pick("Sessions you finish on the watch appear here.", "אימונים שמסיימים בשעון יופיעו כאן.")).foregroundStyle(.secondary) }
             ForEach(results.prefix(8)) { r in
                 let (label, color) = Self.resultState(r.state)
                 HStack {
@@ -303,27 +303,27 @@ struct WatchSettingsView: View {
 
     private static func intervalsError(_ code: String) -> String {
         switch code {
-        case "intervals_key_rejected", "key_rejected": return String(localized: "intervals.icu rejected this API key or athlete id.")
-        case "athlete_invalid": return String(localized: "The athlete id looks like i123456.")
-        case "key_invalid": return String(localized: "That doesn't look like an intervals.icu API key.")
-        case "intervals_rate_limited", "rate_limited": return String(localized: "intervals.icu asked us to slow down. Try again in a minute.")
-        case "intervals_key_needed": return String(localized: "Paste a new API key first.")
-        case "key_unreadable": return String(localized: "The stored key can't be read. Paste it again.")
-        default: return String(localized: "Couldn't reach intervals.icu. Try again shortly.")
+        case "intervals_key_rejected", "key_rejected": return CoachL10n.pick("intervals.icu rejected this API key or athlete id.", "intervals.icu דחה את מפתח ה-API או את מזהה הספורטאי.")
+        case "athlete_invalid": return CoachL10n.pick("The athlete id looks like i123456.", "מזהה הספורטאי נראה כמו i123456.")
+        case "key_invalid": return CoachL10n.pick("That doesn't look like an intervals.icu API key.", "זה לא נראה כמו מפתח API של intervals.icu.")
+        case "intervals_rate_limited", "rate_limited": return CoachL10n.pick("intervals.icu asked us to slow down. Try again in a minute.", "intervals.icu ביקש להאט. נסו שוב בעוד דקה.")
+        case "intervals_key_needed": return CoachL10n.pick("Paste a new API key first.", "קודם מדביקים מפתח API חדש.")
+        case "key_unreadable": return CoachL10n.pick("The stored key can't be read. Paste it again.", "המפתח השמור לא קריא: הדביקו אותו שוב.")
+        default: return CoachL10n.pick("Couldn't reach intervals.icu. Try again shortly.", "אין חיבור ל-intervals.icu. נסו שוב.")
         }
     }
 
     private static func intervalsStateName(_ state: String?) -> (String, Color) {
         switch state {
-        case "Connected": return (String(localized: "Connected"), Theme.ok)
-        case "Revoked": return (String(localized: "Key rejected"), Theme.urgent)
-        default: return (String(localized: "Having trouble"), CoachStyle.load)
+        case "Connected": return (CoachL10n.pick("Connected", "מחובר"), Theme.ok)
+        case "Revoked": return (CoachL10n.pick("Key rejected", "המפתח נדחה"), Theme.urgent)
+        default: return (CoachL10n.pick("Having trouble", "יש בעיה"), CoachStyle.load)
         }
     }
 
     @ViewBuilder private func intervalsSection(_ s: IntervalsStatusInfo) -> some View {
         Section {
-            Text("Puts your planned runs and rides on your Garmin calendar as structured workouts, through intervals.icu.")
+            Text(CoachL10n.pick("Puts your planned runs and rides on your Garmin calendar as structured workouts, through intervals.icu.", "מעביר את הריצות והרכיבות המתוכננות ללוח של ה-Garmin כאימונים מובנים, דרך intervals.icu."))
                 .font(.subheadline).foregroundStyle(.secondary)
             if s.connected {
                 let (label, color) = Self.intervalsStateName(s.state)
@@ -335,18 +335,18 @@ struct WatchSettingsView: View {
                         .foregroundStyle(color)
                         .background(color.opacity(0.15), in: .capsule)
                 }
-                LabeledContent("Last sync", value: s.lastSyncAt?.formatted(.dateTime.day().month(.abbreviated).hour().minute()) ?? "–")
-                Text("\(s.synced) synced · \(s.pending) waiting · \(s.failed) failed · next \(s.pushDays) days").font(.footnote).foregroundStyle(.secondary)
+                LabeledContent(CoachL10n.pick("Last sync", "סנכרון אחרון"), value: s.lastSyncAt?.formatted(.dateTime.day().month(.abbreviated).hour().minute()) ?? "–")
+                Text(CoachL10n.pick("\(s.synced) synced · \(s.pending) waiting · \(s.failed) failed · next \(s.pushDays) days", "\(s.synced) מסונכרנים · \(s.pending) ממתינים · \(s.failed) נכשלו · \(s.pushDays) הימים הבאים")).font(.footnote).foregroundStyle(.secondary)
                 ForEach(s.upcoming.prefix(5), id: \.self) { e in
                     LabeledContent(e.name, value: e.date).font(.footnote)
                 }
                 if let err = s.lastError { Text(Self.intervalsError(err)).font(.footnote).foregroundStyle(Theme.urgent) }
                 if s.state != "Revoked" {
                     Button {
-                        Task { await Toaster.shared.run(String(localized: "Sync started")) { try await API.shared.post("/api/watch/intervals/sync") } }
+                        Task { await Toaster.shared.run(CoachL10n.pick("Sync started", "הסנכרון התחיל")) { try await API.shared.post("/api/watch/intervals/sync") } }
                     } label: {
                         HStack {
-                            Label("Sync now", systemImage: "arrow.triangle.2.circlepath")
+                            Label(CoachL10n.pick("Sync now", "סנכרון עכשיו"), systemImage: "arrow.triangle.2.circlepath")
                             Spacer()
                             if s.syncRequested { ProgressView() }
                         }
@@ -355,27 +355,27 @@ struct WatchSettingsView: View {
                 }
                 Button { testIntervals() } label: {
                     HStack {
-                        Label("Test connection", systemImage: "checkmark.seal")
+                        Label(CoachL10n.pick("Test connection", "בדיקת חיבור"), systemImage: "checkmark.seal")
                         Spacer()
                         if testing { ProgressView() }
                     }
                 }
                 .disabled(testing)
-                Button("Disconnect", role: .destructive) { confirmDisconnect = true }
+                Button(CoachL10n.pick("Disconnect", "ניתוק"), role: .destructive) { confirmDisconnect = true }
             }
             if !s.connected || s.state == "Revoked" || editingKey {
                 ForEach(Array(Self.intervalsSteps.enumerated()), id: \.offset) { i, step in stepRow(i, step) }
-                SecureField("API key", text: $apiKey)
+                SecureField(CoachL10n.pick("API key", "מפתח API"), text: $apiKey)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .font(.body.monospaced())
-                TextField("Athlete id (i123456)", text: $athleteId)
+                TextField(CoachL10n.pick("Athlete id (i123456)", "מזהה ספורטאי (i123456)"), text: $athleteId)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .font(.body.monospaced())
                 if let keyError { Text(keyError).font(.footnote).foregroundStyle(Theme.urgent) }
                 Button { saveIntervals() } label: {
-                    Group { if saving { ProgressView().tint(.white) } else { Text("Connect").font(.headline) } }
+                    Group { if saving { ProgressView().tint(.white) } else { Text(CoachL10n.pick("Connect", "חיבור")).font(.headline) } }
                         .frame(maxWidth: .infinity).padding(.vertical, 6)
                 }
                 .buttonStyle(.glassProminent)
@@ -383,9 +383,9 @@ struct WatchSettingsView: View {
                 .disabled(saving || apiKey.trimmingCharacters(in: .whitespacesAndNewlines).count < 10 || athleteId.isEmpty)
                 .listRowSeparator(.hidden)
             } else {
-                Button { athleteId = s.athleteId ?? ""; editingKey = true } label: { Label("Replace key", systemImage: "key") }
+                Button { athleteId = s.athleteId ?? ""; editingKey = true } label: { Label(CoachL10n.pick("Replace key", "החלפת מפתח"), systemImage: "key") }
             }
-            Label("Strength and basketball stay in the FORMA watch app: intervals.icu can't carry exercise names, reps or makes.", systemImage: "info.circle")
+            Label(CoachL10n.pick("Strength and basketball stay in the FORMA watch app: intervals.icu can't carry exercise names, reps or makes.", "אימוני כוח וכדורסל נשארים באפליקציית השעון של FORMA: intervals.icu לא מעביר שמות תרגילים, חזרות או קליעות."), systemImage: "info.circle")
                 .font(.footnote).foregroundStyle(.secondary)
         } header: {
             Text(verbatim: "intervals.icu")
@@ -393,9 +393,9 @@ struct WatchSettingsView: View {
     }
 
     private static let intervalsSteps = [
-        String(localized: "Create a free account at intervals.icu, connect Garmin Connect there and turn on sending planned workouts to Garmin."),
-        String(localized: "In intervals.icu open Settings → Developer Settings and copy your API key and athlete id."),
-        String(localized: "Paste both here."),
+        CoachL10n.pick("Create a free account at intervals.icu, connect Garmin Connect there and turn on sending planned workouts to Garmin.", "פותחים חשבון חינמי ב-intervals.icu, מחברים שם את Garmin Connect ומפעילים שליחת אימונים מתוכננים ל-Garmin."),
+        CoachL10n.pick("In intervals.icu open Settings → Developer Settings and copy your API key and athlete id.", "ב-intervals.icu פותחים Settings ← Developer Settings ומעתיקים את מפתח ה-API ואת מזהה הספורטאי."),
+        CoachL10n.pick("Paste both here.", "מדביקים את שניהם כאן."),
     ]
 
     private func saveIntervals() {
@@ -411,7 +411,7 @@ struct WatchSettingsView: View {
                 _ = try await API.shared.put("/api/watch/intervals", body, as: IntervalsStatusInfo.self)
                 apiKey = ""
                 editingKey = false
-                Toaster.shared.show(String(localized: "intervals.icu accepted the key"))
+                Toaster.shared.show(CoachL10n.pick("intervals.icu accepted the key", "intervals.icu קיבל את המפתח"))
                 Refresh.shared.bump()
             } catch let e as APIError {
                 keyError = Self.intervalsError(e.code)
@@ -427,8 +427,8 @@ struct WatchSettingsView: View {
         Task {
             do {
                 let r = try await API.shared.post("/api/watch/intervals/test", as: IntervalsTestResult.self)
-                if r.ok { Toaster.shared.show(String(localized: "intervals.icu accepted the key")) }
-                else { Toaster.shared.show(String(localized: "Test failed: \(Self.intervalsError(r.error ?? "unreachable"))"), error: true) }
+                if r.ok { Toaster.shared.show(CoachL10n.pick("intervals.icu accepted the key", "intervals.icu קיבל את המפתח")) }
+                else { Toaster.shared.show(CoachL10n.pick("Test failed: \(Self.intervalsError(r.error ?? "unreachable"))", "הבדיקה נכשלה: \(Self.intervalsError(r.error ?? "unreachable"))"), error: true) }
                 Refresh.shared.bump()
             } catch {
                 Toaster.shared.show(error.localizedDescription, error: true)

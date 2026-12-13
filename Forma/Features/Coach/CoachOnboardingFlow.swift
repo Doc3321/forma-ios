@@ -117,6 +117,7 @@ struct OnboardingAnswers: Sendable {
             "equipment": .array([.string("full_gym"), .string("hoop")]),
             "strength_focus": .string("athletic_performance"),
             "strength_prefs": .array([.string("free_weights"), .string("plyometrics")]),
+            "hoops_focus": .array([.string("shooting"), .string("athleticism")]),
             "coach_tone": .string("direct"),
             "intensity_preference": .string("standard"),
             "units": .string("metric"),
@@ -203,7 +204,17 @@ struct OnboardingAnswers: Sendable {
 // MARK: - Flow
 
 enum OnboardingStep: String, CaseIterable, Sendable {
-    case welcome, found, goals, race, sports, experience, fitness, schedule, hoops, body, gym, style, reveal
+    case welcome, found, goals, race, sports, experience, fitness, schedule, hoops
+    case longDay = "long_day"
+    case body, gym, style, notify, reveal
+
+    /// Steps with a sensible default the athlete can skip (web: SKIPPABLE). Goals, race, sports and schedule need an answer.
+    var skippable: Bool {
+        switch self {
+        case .found, .experience, .fitness, .hoops, .longDay, .body, .gym, .style, .notify: true
+        default: false
+        }
+    }
 }
 
 @MainActor @Observable
@@ -246,7 +257,13 @@ final class CoachOnboardingModel {
             return nil
         case .sports:
             let t = a.totalSessions
-            return t == 0 ? L("Add at least one session", "צריך לפחות אימון אחד") : t > 14 ? L("14 sessions a week is the most", "14 אימונים בשבוע זה המקסימום") : nil
+            return t == 0 ? L("Add at least one session", "צריך לפחות אימון אחד")
+                : t > 14 ? L("14 sessions a week is the most the coach plans", "14 אימונים בשבוע זה המקסימום שהמאמן מתכנן") : nil
+        case .fitness:
+            guard a.fitnessSource == "race" else { return nil }
+            let f = a.v["current_fitness"]
+            if let km = f?["raceDistanceKm"]?.number, let s = f?["raceSeconds"]?.intValue, OnboardingAnswers.paceOk(s, km) { return nil }
+            return L("That time is off the charts — check it", "הזמן הזה לא הגיוני — כדאי לבדוק")
         case .schedule: return OnboardingAnswers.weekdays.contains(where: a.dayOn) ? nil : L("Pick at least one day", "צריך לבחור לפחות יום אחד")
         default: return nil
         }
@@ -346,7 +363,13 @@ struct CoachOnboardingView: View {
                     EmptyState(symbol: "exclamationmark.triangle", title: L("Couldn't load your setup", "לא הצלחנו לטעון את ההגדרה"), detail: e)
                 } else {
                     ScrollView {
-                        screen
+                        VStack(alignment: .leading, spacing: 0) {
+                            screen
+                            if model.step != .welcome && model.step != .reveal {
+                                Text(L("You can change this any time in Settings → Coach.", "אפשר לשנות את זה בכל רגע בהגדרות ← מאמן."))
+                                    .font(.footnote).foregroundStyle(.secondary).padding(.top, 28)
+                            }
+                        }
                             .id(model.step)
                             .transition(.asymmetric(insertion: .move(edge: model.forward ? .trailing : .leading).combined(with: .opacity), removal: .opacity))
                             .padding(.horizontal, 20)
@@ -371,7 +394,11 @@ struct CoachOnboardingView: View {
                         .frame(width: 160)
                         .accessibilityLabel(Text(L("Step \(model.index + 1) of \(model.steps.count)", "שלב \(model.index + 1) מתוך \(model.steps.count)")))
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if model.step.skippable && !model.loading {
+                        Button(L("Skip", "דילוג")) { model.next() }
+                            .accessibilityIdentifier("onboarding.skip")
+                    }
                     Button { close() } label: { Image(systemName: "xmark") }.accessibilityLabel(Text(L("Close", "סגירה")))
                 }
             }
@@ -398,9 +425,11 @@ struct CoachOnboardingView: View {
         case .fitness: OBFitness(model: model)
         case .schedule: OBSchedule(model: model)
         case .hoops: OBHoops(model: model)
+        case .longDay: OBLongDay(model: model)
         case .body: OBBody(model: model)
         case .gym: OBGym(model: model)
         case .style: OBStyle(model: model)
+        case .notify: OBNotify(model: model)
         case .reveal: OBReveal(model: model)
         }
     }
@@ -695,13 +724,16 @@ private struct OBFound: View {
                          title: L("Here's what we found", "זה מה שמצאנו"),
                          subtitle: L("From the last 90 days. Confirm it, or fix anything that looks wrong.", "מ-90 הימים האחרונים. אפשר לאשר, או לתקן מה שלא נראה נכון."))
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                    if let v = f.vo2max { tile("gauge.with.needle", .green, "VO2max", Int(v.value.rounded()).description, nil) }
+                    if let v = f.vo2max { tile("gauge.with.needle", .green, "VO2max", Int(v.value.rounded()).description, nil, sub: CoachStyle.day(v.date)) }
                     if let r = f.restingHr { tile("heart.fill", CoachStyle.rhr, L("Resting HR", "דופק מנוחה"), "\(r)", L("bpm", "פעימות")) }
                     if let m = f.maxHr { tile("waveform.path.ecg", CoachStyle.load, L("Max HR", "דופק מרבי"), "\(m)", L("bpm", "פעימות")) }
-                    if let w = f.weeklyRunKm { tile("figure.run", Theme.run, L("Weekly running", "ריצה בשבוע"), dist(w), unit) }
-                    if let h = f.hrvAvg7 { tile("waveform", CoachStyle.hrv, L("HRV (7 nights)", "HRV (7 לילות)"), h.clean, "ms") }
-                    if let s = f.sleepAvgHours { tile("bed.double.fill", CoachStyle.sleep, L("Sleep (14 nights)", "שינה (14 לילות)"), s.clean, L("h", "ש׳")) }
-                    if let l = f.longestRun30Km { tile("chart.line.uptrend.xyaxis", Theme.run, L("Longest run (30 d)", "ריצה ארוכה (30 יום)"), dist(l), unit) }
+                    if let w = f.weeklyRunKm {
+                        tile("figure.run", Theme.run, L("Weekly running", "ריצה בשבוע"), dist(w), unit,
+                             sub: f.runsPerWeek.map { L("\($0.clean) runs / week", "\($0.clean) ריצות בשבוע") })
+                    }
+                    if let h = f.hrvAvg7 { tile("waveform", CoachStyle.hrv, L("HRV (7-night avg)", "HRV (ממוצע 7 לילות)"), h.clean, "ms", sub: L("\(f.hrvNights) nights", "\(f.hrvNights) לילות")) }
+                    if let s = f.sleepAvgHours { tile("bed.double.fill", CoachStyle.sleep, L("Sleep (14-night avg)", "שינה (ממוצע 14 לילות)"), s.clean, L("h", "ש׳")) }
+                    if let l = f.longestRun30Km { tile("chart.line.uptrend.xyaxis", Theme.run, L("Longest run (30 days)", "הריצה הארוכה (30 יום)"), dist(l), unit) }
                 }
                 if let v = f.vdot, v.source == "best_run", let km = v.distanceKm, let s = v.seconds {
                     Label(L("Best recent effort: \(dist(km)) \(unit) in \(fmtDuration(s))", "המאמץ הטוב האחרון: \(dist(km)) \(unit) ב-\(fmtDuration(s))"), systemImage: "trophy.fill")
@@ -730,11 +762,22 @@ private struct OBFound: View {
                     OBLabel(text: L("You play basketball on", "אתה משחק כדורסל ב"))
                     FlowRow(f.basketballSlots.map { "\(CoachWeekdays.short($0.weekday)) ~\($0.time) · \($0.count)×" }, symbol: "basketball.fill", tint: Theme.hoops)
                 }
+                let sets = setsLines(f, dist: dist, unit: unit)
+                if !sets.isEmpty {
+                    OBLabel(text: L("What this sets", "מה זה קובע"))
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(sets, id: \.self) { s in
+                            Label { Text(s).font(.subheadline) } icon: { Image(systemName: "checkmark.shield.fill").foregroundStyle(.green) }
+                        }
+                    }
+                }
                 if !f.missing.isEmpty {
                     OBLabel(text: L("Not in your data", "לא נמצא בנתונים"))
                     FlowRow(f.missing.map(missingText), symbol: "exclamationmark.circle", tint: .secondary)
                 }
-                Text(L("Some of this off? The next screens let you set it yourself.", "משהו לא מדויק? במסכים הבאים אפשר לקבוע בעצמך."))
+                let offTitle = Text(L("Some of this is off?", "משהו פה לא מדויק?")).fontWeight(.semibold).foregroundStyle(.primary)
+                let offHint = Text(L("No problem — the next screens let you set it yourself.", "אין בעיה — במסכים הבאים אפשר לקבוע בעצמך."))
+                Text("\(offTitle) \(offHint)")
                     .font(.subheadline).foregroundStyle(.secondary).padding(.top, 16)
             }
         } else {
@@ -742,9 +785,33 @@ private struct OBFound: View {
                 OBHeader(title: L("No Garmin data yet", "עדיין אין נתוני Garmin"),
                          subtitle: L("Connect Garmin and the coach sets your paces, heart-rate zones and starting volume from real data. You can still answer by hand.",
                                      "מחברים Garmin והמאמן קובע קצבים, אזורי דופק ונפח התחלתי מנתונים אמיתיים. אפשר גם לענות ידנית."))
-                Image(systemName: "applewatch").font(.system(size: 48)).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.vertical, 30)
+                VStack(spacing: 18) {
+                    Image(systemName: "applewatch").font(.system(size: 36)).foregroundStyle(.secondary)
+                        .frame(width: 64, height: 64).background(Color(.tertiarySystemFill), in: .rect(cornerRadius: 20, style: .continuous))
+                    NavigationLink { GarminConnectView() } label: {
+                        Text(L("Connect Garmin", "חיבור Garmin")).font(.headline).padding(.horizontal, 8)
+                    }
+                    .buttonStyle(.glassProminent).tint(CoachStyle.accent).controlSize(.large)
+                    .accessibilityIdentifier("onboarding.connectGarmin")
+                }
+                .frame(maxWidth: .infinity).padding(.vertical, 36)
+                .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 28, style: .continuous))
             }
         }
+    }
+    /// "What this sets": the answers the found data fills in (web: found.sets).
+    private func setsLines(_ f: CoachFound, dist: (Double) -> String, unit: String) -> [String] {
+        var out: [String] = []
+        if f.vdot != nil { out.append(L("Your training paces (from the best recent effort)", "קצבי האימון שלך (מהמאמץ הטוב האחרון)")) }
+        if let m = f.maxHr {
+            let rest = f.restingHr.map(String.init) ?? "—"
+            out.append(L("Heart-rate zones (max \(m), rest \(rest))", "אזורי דופק (מרבי \(m), מנוחה \(rest))"))
+        }
+        if let w = f.weeklyRunKm {
+            out.append(L("Starting run volume: \(dist(w)) \(unit)/week, +10% a week at most", "נפח ריצה התחלתי: \(dist(w)) \(unit) בשבוע, עלייה של עד 10% בשבוע"))
+        }
+        if !f.basketballSlots.isEmpty { out.append(L("Your usual basketball days as locked games", "ימי הכדורסל הקבועים שלך כמשחקים נעולים")) }
+        return out
     }
     private func missingText(_ m: String) -> String {
         switch m {
@@ -758,13 +825,14 @@ private struct OBFound: View {
         default: m
         }
     }
-    private func tile(_ symbol: String, _ tint: Color, _ label: String, _ value: String, _ unit: String?) -> some View {
+    private func tile(_ symbol: String, _ tint: Color, _ label: String, _ value: String, _ unit: String?, sub: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Label(label, systemImage: symbol).font(.footnote.weight(.semibold)).foregroundStyle(.secondary).labelStyle(OBTintedLabel(tint: tint))
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(value).font(.title.weight(.bold)).monospacedDigit()
                 if let unit { Text(unit).font(.footnote.weight(.semibold)).foregroundStyle(.secondary) }
             }
+            if let sub { Text(sub).font(.caption).foregroundStyle(.secondary) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
@@ -787,10 +855,7 @@ private struct FlowRow: View {
     var tint: Color
     init(_ items: [String], symbol: String, tint: Color) { self.items = items; self.symbol = symbol; self.tint = tint }
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) { pills }
-            VStack(alignment: .leading, spacing: 8) { pills }
-        }
+        OBFlow { pills }
     }
     @ViewBuilder private var pills: some View {
         ForEach(items, id: \.self) { s in
@@ -835,36 +900,90 @@ private struct OBGoals: View {
 }
 
 private struct OBRace: View {
-    @Bindable var model: CoachOnboardingModel
+    var model: CoachOnboardingModel
     var body: some View {
         let r = model.a.race
         let imperial = model.a.string("units") == "imperial"
+        let custom = r.km.map { km in !OnboardingAnswers.raceDistances.contains { abs($0 - km) < 0.001 } } ?? false
+        let weeks = r.date.flatMap { OBMath.weeksBetween(model.today, $0) }
         VStack(alignment: .leading, spacing: 0) {
             OBHeader(title: L("Tell us about the race", "ספר לנו על התחרות"))
             OBLabel(text: L("Distance", "מרחק"))
-            HStack(spacing: 8) {
+            OBFlow {
                 ForEach(OnboardingAnswers.raceDistances, id: \.self) { d in
-                    OBChip(title: distanceName(d), selected: r.km == d, tint: Theme.run) { model.a.setIn("race_target", ["distanceKm"], .number(d)) }
+                    OBChip(title: distanceName(d), selected: r.km.map { abs($0 - d) < 0.001 } ?? false, tint: Theme.run) {
+                        model.a.setIn("race_target", ["distanceKm"], .number(d))
+                    }
+                }
+                OBChip(title: L("Other", "אחר"), selected: custom, tint: Theme.run) {
+                    model.a.setIn("race_target", ["distanceKm"], .number(custom ? (r.km ?? 15) : 15))
                 }
             }
+            if custom {
+                HStack(spacing: 12) {
+                    Text(L("Distance in km", "מרחק בק״מ")).font(.subheadline.weight(.medium))
+                    Spacer(minLength: 0)
+                    TextField("15", value: Binding<Double?>(get: { r.km }, set: { v in
+                        if let v { model.a.setIn("race_target", ["distanceKm"], .number(min(100, max(1, v)))) }
+                    }), format: .number)
+                    .keyboardType(.decimalPad)
+                    .multilineTextAlignment(.trailing)
+                    .font(.title3.weight(.bold)).monospacedDigit()
+                    .frame(width: 90)
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: 10, style: .continuous))
+                    .environment(\.layoutDirection, .leftToRight)
+                    .accessibilityLabel(Text(L("Distance in km", "מרחק בק״מ")))
+                }
+                .obCard()
+                .padding(.top, 10)
+            }
             OBLabel(text: L("Race date", "תאריך התחרות"))
-            DatePicker(L("Race date", "תאריך התחרות"),
-                       selection: Binding(get: { DateOnly.parse(r.date ?? "") ?? Date() }, set: { model.a.setIn("race_target", ["date"], .string(DateOnly.string($0))) }),
-                       in: (DateOnly.parse(model.today) ?? Date())..., displayedComponents: .date)
-                .padding(12).background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 16, style: .continuous))
-            if let d = r.date, let from = DateOnly.parse(model.today), let to = DateOnly.parse(d) {
-                let weeks = max(0, Int((to.timeIntervalSince(from) / 604_800).rounded(.up)))
-                Text(L("\(weeks) weeks away", "בעוד \(weeks) שבועות")).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.run).padding(.top, 6)
+            HStack(spacing: 12) {
+                Image(systemName: "calendar").font(.title3).foregroundStyle(Theme.run)
+                    .frame(width: 44, height: 44).background(Theme.run.opacity(0.14), in: .rect(cornerRadius: 14, style: .continuous))
+                    .accessibilityHidden(true)
+                DatePicker(L("Race date", "תאריך התחרות"),
+                           selection: Binding(get: { DateOnly.parse(r.date ?? "") ?? (DateOnly.parse(model.today) ?? Date()) },
+                                              set: { model.a.setIn("race_target", ["date"], .string(DateOnly.string($0))) }),
+                           in: (DateOnly.parse(model.today) ?? Date())..., displayedComponents: .date)
+                    .labelsHidden()
+                Spacer(minLength: 0)
+                if let weeks, weeks > 0 {
+                    Text(L("\(weeks) weeks away", "בעוד \(weeks) שבועות")).font(.footnote.weight(.bold)).foregroundStyle(Theme.run)
+                        .padding(.horizontal, 10).padding(.vertical, 5).background(Theme.run.opacity(0.12), in: .capsule)
+                }
+            }
+            .padding(12)
+            .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 20, style: .continuous))
+            if let weeks, weeks < 3 {
+                Text(L("Under 3 weeks: the plan will be a short sharpen-and-taper.", "פחות מ-3 שבועות: התוכנית תהיה חידוד קצר והורדת עומס."))
+                    .font(.footnote).foregroundStyle(.orange).padding(.top, 8)
             }
             OBLabel(text: L("Target time (optional)", "זמן יעד (לא חובה)"))
-            VStack(spacing: 6) {
+            VStack(spacing: 8) {
                 OBTimeWheels(seconds: Binding(get: { r.seconds }, set: { model.a.setIn("race_target", ["targetSeconds"], $0.map { .number(Double($0)) } ?? .null) }))
-                if let s = r.seconds, let km = r.km {
+                if let s = r.seconds, let km = r.km, km > 0 {
                     let pace = Int((Double(s) / km).rounded())
-                    Text(L("That's \(fmtPace(pace, imperial: imperial)) per \(imperial ? "mi" : "km")", "זה \(fmtPace(pace, imperial: imperial)) ל\(imperial ? "מייל" : "ק״מ")"))
+                    Text(L("That's \(fmtPace(pace, imperial: imperial)) \(imperial ? "/mi" : "/km")", "זה \(fmtPace(pace, imperial: imperial)) \(imperial ? "למייל" : "לק״מ")"))
                         .font(.headline).foregroundStyle(Theme.run).monospacedDigit()
                 } else {
                     Text(L("Just finish strong", "רק לסיים חזק")).font(.headline).foregroundStyle(.secondary)
+                }
+                if let km = r.km, let v = model.found?.vdot, let vd = v.distanceKm, let vs = v.seconds, vd > 0 {
+                    let hint = OBMath.riegel(Double(vs), vd, km)
+                    Button {
+                        model.a.setIn("race_target", ["targetSeconds"], .number((hint / 5).rounded() * 5))
+                    } label: {
+                        Label(L("From your 5K, about \(fmtDuration(Int(hint.rounded()))) is realistic now.",
+                                "לפי ה-5 ק״מ שלך, בערך \(fmtDuration(Int(hint.rounded()))) ריאלי עכשיו."), systemImage: "sparkles")
+                            .font(.footnote.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered).buttonBorderShape(.capsule).tint(CoachStyle.accent)
+                }
+                if r.seconds != nil {
+                    Button(L("Just finish strong", "רק לסיים חזק")) { model.a.setIn("race_target", ["targetSeconds"], .null) }
+                        .font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
                 }
             }
             .padding(12).background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 22, style: .continuous))
@@ -874,7 +993,9 @@ private struct OBRace: View {
 
 private struct OBSports: View {
     var model: CoachOnboardingModel
+    static let leads = ["basketball", "run", "strength"]
     var body: some View {
+        let lead = Self.leads.first { model.a.v["sport_mix"]?[$0]?["priority"]?.intValue == 1 } ?? "basketball"
         VStack(alignment: .leading, spacing: 10) {
             OBHeader(title: L("How many sessions a week?", "כמה אימונים בשבוע?"), subtitle: L("Per sport. Games and team practice count as basketball.", "לכל ענף. משחקים ואימוני קבוצה נספרים ככדורסל."))
             ForEach(OnboardingAnswers.sports, id: \.self) { s in
@@ -882,17 +1003,47 @@ private struct OBSports: View {
                 HStack(spacing: 14) {
                     Image(systemName: CoachSport.symbol(s)).font(.title3).foregroundStyle(n > 0 ? .white : .secondary)
                         .frame(width: 46, height: 46).background(n > 0 ? sportColor(s) : Color(.tertiarySystemFill), in: .rect(cornerRadius: 14, style: .continuous))
-                    Text(sportName(s)).font(.headline)
-                    Spacer()
-                    Stepper(value: Binding(get: { n }, set: { model.a.setIn("sport_mix", [s, "sessions"], .number(Double($0))) }), in: 0...7) {
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(sportName(s)).font(.headline)
+                        HStack(spacing: 3) {
+                            ForEach(0..<7, id: \.self) { i in
+                                Capsule().fill(i < n ? sportColor(s) : Color(.tertiarySystemFill)).frame(width: 12, height: 6)
+                            }
+                        }
+                        .accessibilityHidden(true)
+                    }
+                    Spacer(minLength: 0)
+                    Stepper(value: Binding(get: { n }, set: {
+                        model.a.setIn("sport_mix", [s, "sessions"], .number(Double($0)))
+                        model.prefilled.remove("sport_mix")
+                    }), in: 0...7) {
                         Text("\(n)").font(.title2.weight(.bold)).monospacedDigit().foregroundStyle(n > 0 ? sportColor(s) : .secondary)
                     }
                     .fixedSize()
                     .accessibilityLabel(Text(sportName(s)))
+                    .accessibilityValue(Text("\(n)"))
                 }
                 .padding(12).background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 20, style: .continuous))
             }
-            Text(L("\(model.a.totalSessions) sessions a week", "\(model.a.totalSessions) אימונים בשבוע")).font(.headline).padding(.top, 6)
+            HStack(alignment: .firstTextBaseline) {
+                Text(L("\(model.a.totalSessions) sessions a week", "\(model.a.totalSessions) אימונים בשבוע")).font(.headline)
+                Spacer(minLength: 8)
+                Text(L("Most athletes in season do 5–9.", "רוב הספורטאים בעונה עושים 5–9.")).font(.footnote).foregroundStyle(.secondary)
+            }
+            .padding(.top, 6)
+            OBLabel(text: L("Lead sport", "ענף מוביל"), hint: L("When a day is tight, the lead sport keeps its slot.", "כשיום עמוס, הענף המוביל שומר על המקום שלו."))
+            OBFlow {
+                ForEach(Self.leads, id: \.self) { s in
+                    OBChip(title: sportName(s), selected: lead == s, tint: sportColor(s)) { setLead(s) }
+                }
+            }
+        }
+    }
+    private func setLead(_ s: String) {
+        for k in OnboardingAnswers.sports {
+            let p: Double = k == s ? 1 : (k == "mobility" || k == "ride") ? 3 : 2
+            model.a.setIn("sport_mix", [k, "priority"], .number(p))
         }
     }
 }
@@ -900,13 +1051,24 @@ private struct OBSports: View {
 private struct OBExperience: View {
     var model: CoachOnboardingModel
     var body: some View {
+        let withSessions = ["basketball", "run", "strength"].filter { model.a.sessions($0) > 0 }
+        let shown = withSessions.isEmpty ? ["basketball", "run", "strength"] : withSessions
         VStack(alignment: .leading, spacing: 8) {
-            OBHeader(title: L("Where are you at?", "איפה אתה עומד?"), subtitle: L("What's true today, not your best year.", "מה שנכון היום, לא השנה הכי טובה שלך."))
-            ForEach(["basketball", "run", "strength"], id: \.self) { s in
+            OBHeader(title: L("Where are you at?", "איפה אתה עומד?"),
+                     subtitle: L("Pick what's true today, not your best year. You can change it later.", "מה שנכון היום, לא השנה הכי טובה שלך. אפשר לשנות אחר כך."))
+            ForEach(shown, id: \.self) { s in
                 OBLabel(text: sportName(s))
                 ForEach(["beginner", "intermediate", "advanced"], id: \.self) { l in
-                    OBCard(selected: model.a.v["experience"]?[s]?.string == l, title: levelTitle(s, l).0, detail: levelTitle(s, l).1, tint: sportColor(s)) {
+                    let t = levelTitle(s, l)
+                    OBCard(selected: model.a.v["experience"]?[s]?.string == l, title: t.0, detail: t.1, tint: sportColor(s), action: {
                         model.a.setIn("experience", [s], .string(l))
+                    }) {
+                        let at = ["beginner", "intermediate", "advanced"].firstIndex(of: l) ?? 0
+                        HStack(spacing: 4) {
+                            ForEach(0..<3, id: \.self) { i in Capsule().fill(i <= at ? sportColor(s) : Color(.tertiarySystemFill)).frame(width: 24, height: 6) }
+                        }
+                        .padding(.top, 4)
+                        .accessibilityHidden(true)
                     }
                 }
             }
@@ -914,13 +1076,13 @@ private struct OBExperience: View {
     }
     private func levelTitle(_ s: String, _ l: String) -> (String, String) {
         switch (s, l) {
-        case ("basketball", "beginner"): (L("Getting into it", "בהתחלה"), L("Pickup games, still learning the moves", "משחקים שכונתיים, עדיין לומד"))
-        case ("basketball", "intermediate"): (L("Regular player", "משחק באופן קבוע"), L("League or team games most weeks", "משחקי ליגה או קבוצה רוב השבועות"))
-        case ("basketball", _): (L("Competitive", "תחרותי"), L("Organised team, 2+ games a week", "קבוצה מאורגנת, 2+ משחקים בשבוע"))
-        case ("run", "beginner"): (L("New to running", "חדש בריצה"), L("Can run 5 km without stopping", "רץ 5 ק״מ בלי לעצור"))
-        case ("run", "intermediate"): (L("Runs regularly", "רץ באופן קבוע"), L("5 km+ most weeks, no structured plan", "5 ק״מ ומעלה רוב השבועות"))
-        case ("run", _): (L("Trains with structure", "מתאמן עם מבנה"), L("10 km+ comfortably, intervals and tempo", "10 ק״מ בנוחות, אינטרוולים וטמפו"))
-        case (_, "beginner"): (L("New to lifting", "חדש בהרמות"), L("Less than 6 months", "פחות מחצי שנה"))
+        case ("basketball", "beginner"): (L("Getting into it", "בהתחלה"), L("Pickup games, still learning the moves", "משחקים שכונתיים, עדיין לומד את התנועות"))
+        case ("basketball", "intermediate"): (L("Regular player", "משחק באופן קבוע"), L("League or team games most weeks, solid fundamentals", "משחקי ליגה או קבוצה רוב השבועות, יסודות טובים"))
+        case ("basketball", _): (L("Competitive", "תחרותי"), L("Organised team, 2+ games a week, years of play", "קבוצה מאורגנת, 2+ משחקים בשבוע, שנים של משחק"))
+        case ("run", "beginner"): (L("New to running", "חדש בריצה"), L("You can run 5 km without stopping, under an hour", "רץ 5 ק״מ בלי לעצור, בפחות משעה"))
+        case ("run", "intermediate"): (L("Runs regularly", "רץ באופן קבוע"), L("5 km+ most weeks, no structured plan", "5 ק״מ ומעלה רוב השבועות, בלי תוכנית מסודרת"))
+        case ("run", _): (L("Trains with structure", "מתאמן עם מבנה"), L("10 km+ comfortably, intervals and tempo runs", "10 ק״מ בנוחות, אינטרוולים וריצות טמפו"))
+        case (_, "beginner"): (L("New to lifting", "חדש בהרמות"), L("Less than 6 months, learning the main lifts", "פחות מחצי שנה, לומד את התרגילים המרכזיים"))
         case (_, "intermediate"): (L("Lifts consistently", "מרים בעקביות"), L("1–3 years, comfortable squatting and hinging", "1–3 שנים, סקוואט ודדליפט בנוחות"))
         default: (L("Experienced lifter", "מרים מנוסה"), L("3+ years, follows programs, knows RIR", "3+ שנים, עובד לפי תוכניות, מכיר RIR"))
         }
@@ -931,52 +1093,103 @@ private struct OBFitness: View {
     var model: CoachOnboardingModel
     var body: some View {
         let f = model.a.v["current_fitness"]
+        let source = model.a.fitnessSource
         VStack(alignment: .leading, spacing: 10) {
-            OBHeader(title: L("How fit are you right now?", "כמה אתה בכושר עכשיו?"), subtitle: L("This sets your paces and where running volume starts.", "זה קובע את הקצבים ומאיפה נפח הריצה מתחיל."))
-            card("garmin", "applewatch", L("Estimate from my Garmin", "הערכה מה-Garmin שלי"), L("Uses your recent runs and VO2max", "לפי הריצות האחרונות וה-VO2max"))
-            card("race", "stopwatch", L("A recent race or time trial", "תחרות או מבחן זמן אחרון"), L("The most accurate way to set paces", "הדרך הכי מדויקת לקבוע קצבים"))
-            card("weekly", "point.topleft.down.to.point.bottomright.curvepath", L("Tell you my weekly distance", "להגיד את הנפח השבועי"), L("Sets the starting volume", "קובע את הנפח ההתחלתי"))
-            card("none", "figure.walk", L("I'm starting from zero", "מתחיל מאפס"), L("Easy, time-based start", "התחלה קלה לפי זמן"))
-            if model.a.fitnessSource == "garmin" {
-                if let v = model.found?.vdot {
-                    Label("VDOT \(v.value.clean)", systemImage: "sparkles").font(.subheadline.weight(.semibold)).foregroundStyle(CoachStyle.accent)
-                } else {
-                    Text(L("No runs or VO2max in your Garmin data yet, so this can't set paces.", "עדיין אין ריצות או VO2max בנתוני ה-Garmin, אז זה לא יכול לקבוע קצבים."))
-                        .font(.footnote).foregroundStyle(.orange)
-                }
-            }
-            if model.a.fitnessSource == "race" {
-                HStack(spacing: 8) {
-                    ForEach(OnboardingAnswers.raceDistances, id: \.self) { d in
-                        OBChip(title: distanceName(d), selected: f?["raceDistanceKm"]?.number == d, tint: Theme.run) { model.a.setIn("current_fitness", ["raceDistanceKm"], .number(d)) }
+            OBHeader(title: L("How fit are you right now?", "כמה אתה בכושר עכשיו?"), subtitle: L("This sets your paces and where your running volume starts.", "זה קובע את הקצבים ומאיפה נפח הריצה מתחיל."))
+            card("garmin", "applewatch", CoachStyle.accent, L("Estimate from my Garmin", "הערכה מה-Garmin שלי"), L("Uses your recent runs and VO2max", "לפי הריצות האחרונות וה-VO2max"))
+            card("race", "stopwatch", Theme.run, L("A recent race or time trial", "תחרות או מבחן זמן אחרון"), L("The most accurate way to set paces", "הדרך הכי מדויקת לקבוע קצבים"))
+            card("weekly", "point.topleft.down.to.point.bottomright.curvepath", .green, L("Tell you my weekly distance", "להגיד את הנפח השבועי"), L("No race? This sets the starting volume", "בלי תחרות? זה קובע את הנפח ההתחלתי"))
+            card("none", "figure.walk", .gray, L("I'm starting from zero", "מתחיל מאפס"), L("Easy, time-based start; paces come later", "התחלה קלה לפי זמן; הקצבים יגיעו אחר כך"))
+            if source == "race" {
+                VStack(alignment: .leading, spacing: 0) {
+                    OBLabel(text: L("Distance", "מרחק"))
+                    OBFlow {
+                        ForEach(OnboardingAnswers.raceDistances, id: \.self) { d in
+                            OBChip(title: distanceName(d), selected: f?["raceDistanceKm"]?.number.map { abs($0 - d) < 0.001 } ?? false, tint: Theme.run) {
+                                edit(["raceDistanceKm"], .number(d))
+                            }
+                        }
+                    }
+                    OBLabel(text: L("Time", "זמן"))
+                    OBTimeWheels(seconds: Binding(get: { f?["raceSeconds"]?.intValue }, set: { edit(["raceSeconds"], $0.map { .number(Double($0)) } ?? .null) }))
+                    if let s = f?["raceSeconds"]?.intValue, let km = f?["raceDistanceKm"]?.number, km > 0, s > 0 {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(L("That puts you at", "זה שם אותך על")).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                            HStack(spacing: 4) {
+                                ForEach(OnboardingAnswers.raceDistances, id: \.self) { d in
+                                    VStack(spacing: 2) {
+                                        Text(distanceName(d)).font(.caption.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
+                                        Text(fmtDuration(Int(OBMath.riegel(Double(s), km, d).rounded()))).font(.subheadline.weight(.bold)).monospacedDigit()
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                }
+                            }
+                            .environment(\.layoutDirection, .leftToRight)
+                        }
+                        .padding(12)
+                        .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: 16, style: .continuous))
+                        .padding(.top, 10)
+                        .accessibilityElement(children: .combine)
                     }
                 }
-                OBTimeWheels(seconds: Binding(get: { f?["raceSeconds"]?.intValue }, set: { model.a.setIn("current_fitness", ["raceSeconds"], $0.map { .number(Double($0)) } ?? .null) }))
-                    .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 22, style: .continuous))
+                .obCard(22)
             }
-            if model.a.fitnessSource == "weekly" || model.a.fitnessSource == "garmin" {
-                slider(L("Weekly distance", "נפח שבועי"), "weeklyKm", 0...100)
-                slider(L("Longest run lately", "הריצה הארוכה לאחרונה"), "longestRunKm", 0...42)
+            if source == "weekly" || source == "garmin" {
+                VStack(alignment: .leading, spacing: 18) {
+                    slider(L("Weekly distance", "נפח שבועי"), "weeklyKm", 0...100)
+                    slider(L("Longest run lately", "הריצה הארוכה לאחרונה"), "longestRunKm", 0...42)
+                    if model.prefilled.contains("current_fitness") { OBFromGarmin() }
+                }
+                .obCard(22)
             }
         }
     }
-    private func card(_ key: String, _ symbol: String, _ title: String, _ detail: String) -> some View {
-        OBCard(selected: model.a.fitnessSource == key, title: title, detail: detail, symbol: symbol) {
-            model.a.setIn("current_fitness", ["source"], .string(key))
+    private func edit(_ path: [String], _ v: JSONValue) {
+        model.a.setIn("current_fitness", path, v)
+        model.prefilled.remove("current_fitness")
+    }
+    private func sourceName(_ s: String) -> String {
+        switch s {
+        case "best_run": L("best recent run", "הריצה הטובה האחרונה")
+        case "garmin_vo2max": L("Garmin VO2max", "VO2max של Garmin")
+        default: L("your race", "התחרות שלך")
+        }
+    }
+    private func card(_ key: String, _ symbol: String, _ tint: Color, _ title: String, _ detail: String) -> some View {
+        let on = model.a.fitnessSource == key
+        return OBCard(selected: on, title: title, detail: detail, symbol: symbol, tint: tint, action: {
+            edit(["source"], .string(key))
             if key == "race", model.a.v["current_fitness"]?["raceDistanceKm"]?.number == nil {
                 model.a.setIn("current_fitness", ["raceDistanceKm"], .number(5))
-                model.a.setIn("current_fitness", ["raceSeconds"], .number(1500))
+                let v = model.found?.vdot
+                let s = v?.distanceKm == 5 ? (v?.seconds ?? 1500) : 1500
+                model.a.setIn("current_fitness", ["raceSeconds"], .number(Double(s)))
+            }
+        }) {
+            if on && key == "garmin" {
+                if let v = model.found?.vdot {
+                    Label("VDOT \(v.value.clean) · \(sourceName(v.source))", systemImage: "sparkles")
+                        .font(.footnote.weight(.semibold)).foregroundStyle(CoachStyle.accent)
+                        .padding(.horizontal, 10).padding(.vertical, 5).background(CoachStyle.accent.opacity(0.12), in: .capsule)
+                        .padding(.top, 4)
+                } else {
+                    Text(L("No runs or VO2max in your Garmin data yet, so this can't set paces. Pick another option or add a race.",
+                           "עדיין אין ריצות או VO2max בנתוני ה-Garmin, אז זה לא יכול לקבוע קצבים. אפשר לבחור אפשרות אחרת או להוסיף תחרות."))
+                        .font(.footnote).foregroundStyle(.orange).padding(.top, 4)
+                }
             }
         }
     }
     private func slider(_ label: String, _ key: String, _ range: ClosedRange<Double>) -> some View {
-        let value = model.a.v["current_fitness"]?[key]?.number ?? 0
+        let km = model.a.v["current_fitness"]?[key]?.number ?? 0
+        let imperial = model.a.string("units") == "imperial"
+        let shown = "\(Int((imperial ? km / 1.609344 : km).rounded())) \(imperial ? L("mi", "מייל") : L("km", "ק״מ"))"
         return VStack(alignment: .leading) {
-            HStack { Text(label).foregroundStyle(.secondary); Spacer(); Text("\(Int(value.rounded())) km").font(.title3.weight(.bold)).monospacedDigit().foregroundStyle(.green) }
-            Slider(value: Binding(get: { value }, set: { model.a.setIn("current_fitness", [key], .number($0.rounded())) }), in: range, step: 1).tint(.green)
-                .accessibilityValue(Text("\(Int(value)) km"))
+            HStack { Text(label).foregroundStyle(.secondary); Spacer(); Text(shown).font(.title3.weight(.bold)).monospacedDigit().foregroundStyle(.green) }
+            Slider(value: Binding(get: { km }, set: { edit([key], .number($0.rounded())) }), in: range, step: 1).tint(.green)
+                .accessibilityLabel(Text(label))
+                .accessibilityValue(Text(shown))
         }
-        .padding(14).background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 20, style: .continuous))
     }
 }
 
@@ -985,49 +1198,72 @@ private struct OBSchedule: View {
     var body: some View {
         let games = Set((model.a.v["team_games"]?.array ?? []).compactMap { $0["weekday"]?.string })
         let minutes = OnboardingAnswers.weekdays.compactMap { model.a.v["available_days"]?[$0]?["maxMinutes"]?.number }.max() ?? 60
+        let count = OnboardingAnswers.weekdays.filter(model.a.dayOn).count
         VStack(alignment: .leading, spacing: 0) {
             OBHeader(title: L("When can you train?", "מתי אפשר להתאמן?"), subtitle: L("Tap the days you're free. The coach only plans on these.", "מסמנים את הימים הפנויים. המאמן מתכנן רק בהם."))
             OBDays(isOn: model.a.dayOn, marks: { games.contains($0) ? [Theme.hoops] : [] }) { d in
                 model.a.setIn("available_days", [d, "available"], .bool(!model.a.dayOn(d)))
             }
+            Text(L("\(count) days a week", "\(count) ימים בשבוע")).font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity).padding(.top, 8)
             OBLabel(text: L("Time per session", "זמן לאימון"))
             VStack(alignment: .leading) {
                 Text(L("Up to \(Int(minutes)) min", "עד \(Int(minutes)) דק׳")).font(.title3.weight(.bold)).foregroundStyle(CoachStyle.accent)
                 Slider(value: Binding(get: { minutes }, set: { v in for d in OnboardingAnswers.weekdays { model.a.setIn("available_days", [d, "maxMinutes"], .number(v.rounded())) } }), in: 20...150, step: 5)
                     .tint(CoachStyle.accent)
+                    .accessibilityLabel(Text(L("Time per session", "זמן לאימון")))
+                    .accessibilityValue(Text(L("Up to \(Int(minutes)) min", "עד \(Int(minutes)) דק׳")))
             }
-            .padding(14).background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 20, style: .continuous))
+            .obCard()
             OBLabel(text: L("Best time of day", "השעה הכי טובה"))
             HStack(spacing: 8) {
-                ForEach([("morning", "sunrise.fill", L("Morning", "בוקר")), ("midday", "sun.max.fill", L("Midday", "צהריים")), ("evening", "sunset.fill", L("Evening", "ערב"))], id: \.0) { k, symbol, title in
+                ForEach([("morning", "sunrise.fill", L("Morning", "בוקר"), "07:00–10:00"), ("midday", "sun.max.fill", L("Midday", "צהריים"), "12:00–14:00"),
+                         ("evening", "sunset.fill", L("Evening", "ערב"), "18:00–21:00")], id: \.0) { k, symbol, title, hours in
                     let on = model.a.string("preferred_time") == k
                     Button { model.a.set("preferred_time", .string(k)) } label: {
-                        VStack(spacing: 6) { Image(systemName: symbol).font(.title2); Text(title).font(.subheadline.weight(.semibold)) }
-                            .frame(maxWidth: .infinity, minHeight: 84)
-                            .foregroundStyle(on ? CoachStyle.accent : .secondary)
-                            .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 18, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(on ? CoachStyle.accent : .clear, lineWidth: 2))
+                        VStack(spacing: 5) {
+                            Image(systemName: symbol).font(.title2).foregroundStyle(on ? CoachStyle.accent : .secondary)
+                            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                            Text(hours).font(.caption2).foregroundStyle(.secondary).monospacedDigit().environment(\.layoutDirection, .leftToRight)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 92)
+                        .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 18, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(on ? CoachStyle.accent : .clear, lineWidth: 2))
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(on ? .isSelected : [])
                 }
             }
-            OBLabel(text: L("Long session day", "יום האימון הארוך"))
-            OBDays(tint: Theme.run, isOn: { model.a.string("long_session_day") == $0 }, disabled: { games.contains($0) }) { model.a.set("long_session_day", .string($0)) }
         }
     }
 }
 
 private struct OBHoops: View {
     var model: CoachOnboardingModel
+    static let focus = ["shooting", "handle", "finishing", "defense", "athleticism", "conditioning"]
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             OBHeader(title: L("Your basketball week", "שבוע הכדורסל שלך"), subtitle: L("Fixed days stay fixed. The coach plans around them.", "ימים קבועים נשארים קבועים. המאמן מתכנן סביבם."))
-            block("team_games", L("Games", "משחקים"), L("Nothing hard in the 24 h before; the day after is recovery.", "שום דבר קשה ב-24 השעות שלפני; היום שאחרי — התאוששות."), Theme.hoops)
-            block("team_practices", L("Team practice", "אימוני קבוצה"), L("Counted as basketball sessions; not moved.", "נספרים כאימוני כדורסל; לא זזים."), .orange)
+            block("team_games", L("Games", "משחקים"), L("Nothing hard or jumpy in the 24 h before. The day after is recovery.", "שום דבר קשה או קפיצות ב-24 השעות שלפני. היום שאחרי — התאוששות."), Theme.hoops, "trophy.fill")
+            block("team_practices", L("Team practice", "אימוני קבוצה"), L("Counted as basketball sessions; not moved.", "נספרים כאימוני כדורסל; לא זזים."), .orange, "basketball.fill")
+            OBLabel(text: L("What to work on in your own sessions", "על מה לעבוד באימונים שלך"))
+            OBFlow {
+                ForEach(Self.focus, id: \.self) { x in
+                    OBChip(title: focusName(x), selected: model.a.list("hoops_focus").contains(x), tint: Theme.hoops) { model.a.toggle("hoops_focus", x) }
+                }
+            }
         }
     }
-    @ViewBuilder private func block(_ key: String, _ title: String, _ hint: String, _ tint: Color) -> some View {
+    private func focusName(_ x: String) -> String {
+        switch x {
+        case "shooting": L("Shooting", "קליעה")
+        case "handle": L("Ball handling", "כדרור")
+        case "finishing": L("Finishing", "סיומות")
+        case "defense": L("Defense", "הגנה")
+        case "athleticism": L("Athleticism", "אתלטיות")
+        default: L("Conditioning", "סיבולת")
+        }
+    }
+    @ViewBuilder private func block(_ key: String, _ title: String, _ hint: String, _ tint: Color, _ symbol: String) -> some View {
         let list = model.a.v[key]?.array ?? []
         OBLabel(text: title, hint: hint)
         VStack(spacing: 10) {
@@ -1041,12 +1277,14 @@ private struct OBHoops: View {
                         Stepper(value: Binding(get: { slot["minutes"]?.intValue ?? 90 }, set: { m in update(key, i) { $0["minutes"] = .number(Double(m)) } }), in: 30...240, step: 15) {
                             Text(L("\(slot["minutes"]?.intValue ?? 90) min", "\(slot["minutes"]?.intValue ?? 90) דק׳")).monospacedDigit()
                         }
-                        Button(role: .destructive) { model.a.set(key, .array(list.enumerated().filter { $0.offset != i }.map(\.element))) } label: { Image(systemName: "trash") }
+                        .accessibilityLabel(Text(L("Length", "אורך")))
+                        Button(role: .destructive) {
+                            model.a.set(key, .array(list.enumerated().filter { $0.offset != i }.map(\.element)))
+                            model.prefilled.remove(key)
+                        } label: { Image(systemName: "trash") }
                             .accessibilityLabel(Text(L("Remove", "הסרה")))
                     }
-                    if key == "team_games", model.prefilled.contains("team_games") {
-                        Label(L("From your Garmin", "מה-Garmin שלך"), systemImage: "sparkles").font(.caption.weight(.semibold)).foregroundStyle(CoachStyle.accent)
-                    }
+                    if key == "team_games", model.prefilled.contains("team_games") { OBFromGarmin() }
                 }
                 .padding(12).background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 20, style: .continuous))
             }
@@ -1065,74 +1303,262 @@ private struct OBHoops: View {
         change(&o)
         list[i] = .object(o)
         model.a.set(key, .array(list))
+        model.prefilled.remove(key)
+    }
+}
+
+/// Long day and rest day (web: LongDayStep). Game days can't hold the long session; the rest day can't be a game day or the long day.
+private struct OBLongDay: View {
+    var model: CoachOnboardingModel
+    var body: some View {
+        let games = Set((model.a.v["team_games"]?.array ?? []).compactMap { $0["weekday"]?.string })
+        let practices = Set((model.a.v["team_practices"]?.array ?? []).compactMap { $0["weekday"]?.string })
+        let marks: (String) -> [Color] = { d in (games.contains(d) ? [Theme.hoops] : []) + (practices.contains(d) ? [Color.orange] : []) }
+        let long = model.a.string("long_session_day")
+        let rest = model.a.string("rest_day")
+        VStack(alignment: .leading, spacing: 0) {
+            OBHeader(title: L("Pick your long day and rest day", "יום ארוך ויום מנוחה"))
+            OBLabel(text: L("Long session", "האימון הארוך"), hint: L("Long run or the longest session of the week.", "ריצה ארוכה או האימון הארוך בשבוע."))
+            OBDays(tint: Theme.run, isOn: { long == $0 }, disabled: { games.contains($0) }, marks: marks) { d in
+                model.a.set("long_session_day", .string(d))
+                if rest == d { model.a.set("rest_day", .string("auto")) }
+            }
+            if !games.isEmpty || !practices.isEmpty { legend(games: !games.isEmpty, practices: !practices.isEmpty) }
+            OBLabel(text: L("Rest day", "יום מנוחה"), hint: L("Optional mobility only.", "רק מוביליטי, אם בא לך."))
+            OBCard(selected: rest == "auto", title: L("Let the coach pick", "שהמאמן יבחר"), detail: L("Usually the day after your last game.", "בדרך כלל היום שאחרי המשחק האחרון."),
+                   symbol: "sparkles") { model.a.set("rest_day", .string("auto")) }
+            OBDays(tint: .gray, isOn: { rest == $0 }, disabled: { games.contains($0) || $0 == long }, marks: marks) { d in
+                model.a.set("rest_day", .string(rest == d ? "auto" : d))
+            }
+            .padding(.top, 10)
+        }
+    }
+    private func legend(games: Bool, practices: Bool) -> some View {
+        HStack(spacing: 14) {
+            if games { Label { Text(L("Game", "משחק")) } icon: { Circle().fill(Theme.hoops).frame(width: 7, height: 7) } }
+            if practices { Label { Text(L("Team practice", "אימון קבוצה")) } icon: { Circle().fill(Color.orange).frame(width: 7, height: 7) } }
+        }
+        .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+        .padding(.top, 8)
+        .accessibilityHidden(true)
+    }
+}
+
+// MARK: Body map
+
+private enum OBInjury {
+    static let order = ["active", "recovering", "history"]
+    static func color(_ s: String?) -> Color {
+        switch s {
+        case "active": Color(red: 1, green: 0.231, blue: 0.188)
+        case "recovering": Color(red: 1, green: 0.584, blue: 0)
+        case "history": Color(red: 0.557, green: 0.557, blue: 0.576)
+        default: Color(.tertiarySystemFill)
+        }
+    }
+    @MainActor static func statusName(_ s: String) -> String {
+        switch s {
+        case "active": L("Hurts now", "כואב עכשיו")
+        case "recovering": L("Getting better", "משתפר")
+        default: L("Old injury", "פציעה ישנה")
+        }
+    }
+    @MainActor static func effect(_ s: String) -> String {
+        switch s {
+        case "active": L("High-impact work (plyos, sprints, long runs) waits until it settles.", "עבודה עם אימפקט (קפיצות, ספרינטים, ריצות ארוכות) מחכה עד שזה נרגע.")
+        case "recovering": L("The coach keeps an eye on load for this area.", "המאמן שם עין על העומס באזור הזה.")
+        default: L("Noted. Prehab stays in your warm-ups.", "נרשם. תרגילי מניעה נשארים בחימום.")
+        }
+    }
+    /// Tap cycles an area: none → active → recovering → history → none.
+    static func cycle(_ list: [JSONValue], _ area: String) -> [JSONValue] {
+        guard let i = list.firstIndex(where: { $0["area"]?.string == area }) else {
+            return list + [.object(["area": .string(area), "status": .string("active")])]
+        }
+        let at = order.firstIndex(of: list[i]["status"]?.string ?? "") ?? 0
+        var out = list
+        if at == order.count - 1 { out.remove(at: i) } else { out[i] = .object(["area": .string(area), "status": .string(order[at + 1])]) }
+        return out
+    }
+}
+
+@MainActor private func painName(_ a: String) -> String {
+    let he = ["ankle_l": "קרסול שמאל", "ankle_r": "קרסול ימין", "knee_l": "ברך שמאל", "knee_r": "ברך ימין", "hamstring_l": "המסטרינג שמאל",
+              "hamstring_r": "המסטרינג ימין", "calf_l": "שוק שמאל", "calf_r": "שוק ימין", "hip": "ירך", "lower_back": "גב תחתון", "shoulder": "כתף",
+              "achilles_l": "אכילס שמאל", "achilles_r": "אכילס ימין", "foot": "כף רגל", "other": "אחר"]
+    let en = ["ankle_l": "Left ankle", "ankle_r": "Right ankle", "knee_l": "Left knee", "knee_r": "Right knee", "hamstring_l": "Left hamstring",
+              "hamstring_r": "Right hamstring", "calf_l": "Left calf", "calf_r": "Right calf", "hip": "Hip", "lower_back": "Lower back", "shoulder": "Shoulder",
+              "achilles_l": "Left Achilles", "achilles_r": "Right Achilles", "foot": "Foot", "other": "Other"]
+    return L(en[a] ?? CoachPainAreas.title(a), he[a] ?? "")
+}
+
+/// The silhouette behind the hotspots: a 200×420 figure drawn part by part (each part filled on its own, so overlaps never cut holes).
+private enum OBBodyShapes {
+    static let parts: [Path] = {
+        var head = Path(); head.addEllipse(in: CGRect(x: 77, y: 15, width: 46, height: 46))
+        let neck = Path(roundedRect: CGRect(x: 91, y: 58, width: 18, height: 18), cornerRadius: 6)
+        var torso = Path()
+        torso.move(to: CGPoint(x: 58, y: 82))
+        torso.addQuadCurve(to: CGPoint(x: 142, y: 82), control: CGPoint(x: 100, y: 70))
+        torso.addQuadCurve(to: CGPoint(x: 148, y: 100), control: CGPoint(x: 150, y: 86))
+        torso.addLine(to: CGPoint(x: 138, y: 160))
+        torso.addQuadCurve(to: CGPoint(x: 132, y: 214), control: CGPoint(x: 134, y: 200))
+        torso.addLine(to: CGPoint(x: 68, y: 214))
+        torso.addQuadCurve(to: CGPoint(x: 62, y: 160), control: CGPoint(x: 66, y: 200))
+        torso.addLine(to: CGPoint(x: 52, y: 100))
+        torso.addQuadCurve(to: CGPoint(x: 58, y: 82), control: CGPoint(x: 50, y: 86))
+        torso.closeSubpath()
+        func arm(_ x: CGFloat, _ degrees: CGFloat, _ cx: CGFloat) -> Path {
+            let t = CGAffineTransform(translationX: cx, y: 150).rotated(by: degrees * .pi / 180).translatedBy(x: -cx, y: -150)
+            return Path(roundedRect: CGRect(x: x, y: 86, width: 22, height: 128), cornerRadius: 11).applying(t)
+        }
+        let legL = Path(roundedRect: CGRect(x: 70, y: 206, width: 28, height: 182), cornerRadius: 14)
+        let legR = Path(roundedRect: CGRect(x: 102, y: 206, width: 28, height: 182), cornerRadius: 14)
+        var footL = Path(); footL.addEllipse(in: CGRect(x: 63, y: 393, width: 34, height: 18))
+        var footR = Path(); footR.addEllipse(in: CGRect(x: 103, y: 393, width: 34, height: 18))
+        return [arm(30, 8, 41), arm(148, -8, 159), legL, legR, footL, footR, torso, neck, head]
+    }()
+}
+
+private struct OBBodyFigure: View {
+
+    var body: some View {
+        Canvas { ctx, size in
+            let scale = CGAffineTransform(scaleX: size.width / 200, y: size.height / 420)
+            let shading = GraphicsContext.Shading.linearGradient(Gradient(colors: [Color(.systemGray5), Color(.systemGray4)]),
+                                                                 startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height))
+            for part in OBBodyShapes.parts { ctx.fill(part.applying(scale), with: shading) }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// One side of the body map: the figure with a real button per pain area (44 pt targets, labelled with the area and status).
+private struct OBBodyMap: View {
+    var side: String
+    var title: String
+    var injuries: [String: String]
+    var tap: (String) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    // viewBox 200×420. "_l" is the athlete's left: on the front view it's on the viewer's right (web: body-map.tsx).
+    static let spots: [(area: String, side: String, x: CGFloat, y: CGFloat)] = [
+        ("shoulder", "front", 60, 90), ("shoulder", "front", 140, 90), ("hip", "front", 100, 204),
+        ("knee_r", "front", 84, 292), ("knee_l", "front", 116, 292), ("ankle_r", "front", 84, 372), ("ankle_l", "front", 116, 372),
+        ("foot", "front", 78, 402), ("foot", "front", 122, 402),
+        ("lower_back", "back", 100, 178), ("hamstring_l", "back", 84, 250), ("hamstring_r", "back", 116, 250),
+        ("calf_l", "back", 84, 328), ("calf_r", "back", 116, 328), ("achilles_l", "back", 84, 376), ("achilles_r", "back", 116, 376),
+    ]
+
+    var body: some View {
+        VStack(spacing: 8) {
+            GeometryReader { geo in
+                ZStack(alignment: .topLeading) {
+                    OBBodyFigure()
+                    ForEach(Array(Self.spots.enumerated()).filter { $0.element.side == side }, id: \.offset) { _, s in
+                        spot(s.area)
+                            .position(x: s.x / 200 * geo.size.width, y: s.y / 420 * geo.size.height)
+                    }
+                }
+            }
+            .aspectRatio(200 / 420, contentMode: .fit)
+            .frame(maxWidth: 150)
+            .environment(\.layoutDirection, .leftToRight)
+            Text(title.uppercased()).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func spot(_ area: String) -> some View {
+        let status = injuries[area]
+        let tint = OBInjury.color(status)
+        return Button { tap(area) } label: {
+            ZStack {
+                if status != nil {
+                    if status == "active" && !reduceMotion {
+                        Circle().fill(tint).frame(width: 24, height: 24)
+                            .phaseAnimator([false, true]) { v, big in v.scaleEffect(big ? 1.8 : 1).opacity(big ? 0 : 0.45) } animation: { big in big ? .easeOut(duration: 1.1) : .linear(duration: 0) }
+                    }
+                    Circle().fill(tint.opacity(0.25)).frame(width: 36, height: 36)
+                    Circle().fill(tint).frame(width: 24, height: 24)
+                } else {
+                    Circle().fill(Color(.secondarySystemGroupedBackground)).frame(width: 16, height: 16)
+                        .overlay(Circle().strokeBorder(Color.secondary, lineWidth: 2))
+                }
+            }
+            .frame(width: 44, height: 44)
+            .contentShape(Circle())
+            .animation(.snappy, value: status)
+        }
+        .buttonStyle(.plain)
+        .sensoryFeedback(.selection, trigger: status)
+        .accessibilityLabel(Text(status.map { "\(painName(area)): \(OBInjury.statusName($0))" } ?? painName(area)))
+        .accessibilityAddTraits(status != nil ? .isSelected : [])
+        .accessibilityIdentifier("onboarding.body.\(area)")
     }
 }
 
 private struct OBBody: View {
     var model: CoachOnboardingModel
-    static let areas = ["shoulder", "lower_back", "hip", "hamstring_l", "hamstring_r", "knee_l", "knee_r", "calf_l", "calf_r", "achilles_l", "achilles_r", "ankle_l", "ankle_r", "foot"]
     var body: some View {
-        let flags = (model.a.v["injury_flags"]?.array ?? []).compactMap { j -> (String, String)? in
+        let list = model.a.v["injury_flags"]?.array ?? []
+        let flags = list.compactMap { j -> (String, String)? in
             guard let a = j["area"]?.string, let s = j["status"]?.string else { return nil }
             return (a, s)
         }
+        let byArea = Dictionary(flags, uniquingKeysWith: { a, _ in a })
         VStack(alignment: .leading, spacing: 10) {
             OBHeader(title: L("Anything hurting, or that used to?", "משהו כואב, או כאב בעבר?"),
-                     subtitle: L("Tap an area. Tap again to change: hurts now → getting better → old injury → clear.", "לוחצים על אזור. לחיצה נוספת: כואב ← משתפר ← ישן ← נקי."))
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], spacing: 8) {
-                ForEach(Self.areas, id: \.self) { area in
-                    let status = flags.first { $0.0 == area }?.1
-                    Button { cycle(area, status) } label: {
-                        HStack {
-                            Circle().fill(color(status)).frame(width: 12, height: 12)
-                            Text(CoachPainAreas.title(area)).font(.subheadline.weight(.semibold))
-                            Spacer(minLength: 0)
-                        }
-                        .padding(12)
-                        .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 16, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(status == nil ? .clear : color(status), lineWidth: 2))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityValue(Text(status.map(statusName) ?? L("Not marked", "לא מסומן")))
-                    .sensoryFeedback(.selection, trigger: status)
+                     subtitle: L("Tap an area to mark it. Tap again to change: active → recovering → history.", "לוחצים על אזור כדי לסמן. לחיצה נוספת משנה: כואב ← משתפר ← עבר."))
+            HStack(alignment: .top, spacing: 12) {
+                OBBodyMap(side: "front", title: L("Front", "מלפנים"), injuries: byArea, tap: cycle)
+                OBBodyMap(side: "back", title: L("Back", "מאחור"), injuries: byArea, tap: cycle)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 20)
+            .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 28, style: .continuous))
+            HStack(spacing: 14) {
+                ForEach(OBInjury.order, id: \.self) { s in
+                    Label { Text(OBInjury.statusName(s)) } icon: { Circle().fill(OBInjury.color(s)).frame(width: 10, height: 10) }
                 }
             }
+            .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity)
+            .accessibilityHidden(true)
+            if flags.isEmpty {
+                Text(L("No injuries marked.", "לא סומנו פציעות.")).font(.subheadline).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.top, 4)
+            }
             ForEach(flags, id: \.0) { area, status in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("\(CoachPainAreas.title(area)) · \(statusName(status))").font(.headline).foregroundStyle(color(status))
-                    Text(effect(status)).font(.subheadline).foregroundStyle(.secondary)
+                HStack(alignment: .top, spacing: 12) {
+                    Circle().fill(OBInjury.color(status)).frame(width: 12, height: 12).padding(.top, 5).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(painName(area)) · \(OBInjury.statusName(status))").font(.headline)
+                        Text(OBInjury.effect(status)).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    let next = status == "active" ? "recovering" : status == "recovering" ? "history" : "active"
+                    Button(OBInjury.statusName(next)) { setStatus(area, next) }
+                        .font(.footnote.weight(.semibold)).buttonStyle(.bordered).buttonBorderShape(.capsule).tint(.secondary)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12).background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 16, style: .continuous))
+                .padding(12).background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 18, style: .continuous))
             }
             if flags.contains(where: { $0.1 == "active" }) {
                 Label(L("Sharp pain, swelling or numbness? See a physio before training on it.", "כאב חד, נפיחות או נימול? כדאי פיזיותרפיסט לפני שמתאמנים על זה."), systemImage: "exclamationmark.circle")
                     .font(.footnote).foregroundStyle(.orange)
             }
+            if !flags.isEmpty {
+                Button(L("Nothing to report", "אין מה לדווח")) { model.a.set("injury_flags", .array([])) }
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+            }
         }
     }
-    private func cycle(_ area: String, _ status: String?) {
-        var list = (model.a.v["injury_flags"]?.array ?? []).filter { $0["area"]?.string != area }
-        let next: String? = switch status { case nil: "active"
-            case "active": "recovering"
-            case "recovering": "history"
-            default: nil }
-        if let next { list.append(.object(["area": .string(area), "status": .string(next)])) }
+    private func cycle(_ area: String) {
+        model.a.set("injury_flags", .array(OBInjury.cycle(model.a.v["injury_flags"]?.array ?? [], area)))
+    }
+    private func setStatus(_ area: String, _ status: String) {
+        let list = (model.a.v["injury_flags"]?.array ?? []).map { j -> JSONValue in
+            j["area"]?.string == area ? .object(["area": .string(area), "status": .string(status)]) : j
+        }
         model.a.set("injury_flags", .array(list))
-    }
-    private func color(_ s: String?) -> Color { switch s { case "active": .red
-            case "recovering": .orange
-            case "history": .gray
-            default: Color(.tertiarySystemFill) } }
-    private func statusName(_ s: String) -> String { switch s { case "active": L("Hurts now", "כואב עכשיו")
-            case "recovering": L("Getting better", "משתפר")
-            default: L("Old injury", "פציעה ישנה") } }
-    private func effect(_ s: String) -> String {
-        switch s {
-        case "active": L("High-impact work (plyos, sprints, long runs) waits until it settles.", "עבודה עם אימפקט מחכה עד שזה נרגע.")
-        case "recovering": L("The coach keeps an eye on load for this area.", "המאמן שם עין על העומס באזור הזה.")
-        default: L("Noted. Prehab stays in your warm-ups.", "נרשם. תרגילי מניעה נשארים בחימום.")
-        }
     }
 }
 
@@ -1144,18 +1570,31 @@ private struct OBGym: View {
         VStack(alignment: .leading, spacing: 0) {
             OBHeader(title: L("Your strength setup", "הסטאפ שלך לכוח"))
             OBLabel(text: L("Where do you lift?", "איפה אתה מרים?"))
-            Picker(L("Where do you lift?", "איפה אתה מרים?"), selection: Binding(get: { model.a.string("training_location") }, set: { model.a.set("training_location", .string($0)) })) {
-                Text(L("Gym", "חדר כושר")).tag("gym"); Text(L("Home", "בית")).tag("home"); Text(L("Both", "גם וגם")).tag("both"); Text(L("Bodyweight", "משקל גוף")).tag("none")
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                ForEach([("gym", "building.2.fill", L("Gym", "חדר כושר")), ("home", "house.fill", L("Home", "בית")),
+                         ("both", "dumbbell.fill", L("Both", "גם וגם")), ("none", "bolt.fill", L("Bodyweight anywhere", "משקל גוף בכל מקום"))], id: \.0) { key, symbol, title in
+                    OBCard(selected: model.a.string("training_location") == key, title: title, symbol: symbol, tint: Theme.strength) {
+                        model.a.set("training_location", .string(key))
+                        if key == "gym", !model.a.list("equipment").contains("full_gym") { model.a.toggle("equipment", "full_gym") }
+                    }
+                }
             }
-            .pickerStyle(.segmented)
             OBLabel(text: L("What do you have?", "מה יש לך?"))
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 8)], alignment: .leading, spacing: 8) {
+            OBFlow {
                 ForEach(Self.equipment, id: \.self) { e in
                     OBChip(title: equipmentName(e), selected: model.a.list("equipment").contains(e), tint: Theme.strength) { model.a.toggle("equipment", e) }
                 }
             }
+            OBLabel(text: L("Strength focus", "דגש בכוח"))
+            Picker(L("Strength focus", "דגש בכוח"), selection: Binding(get: { model.a.string("strength_focus") }, set: { model.a.set("strength_focus", .string($0)) })) {
+                Text(L("Athletic", "אתלטי")).tag("athletic_performance")
+                Text(L("Muscle", "מסת שריר")).tag("hypertrophy")
+                Text(L("Max strength", "כוח מרבי")).tag("max_strength")
+                Text(L("Maintain", "שימור")).tag("maintenance")
+            }
+            .pickerStyle(.segmented)
             OBLabel(text: L("Preferences", "העדפות"))
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: 8)], alignment: .leading, spacing: 8) {
+            OBFlow {
                 ForEach(Self.prefs, id: \.self) { p in
                     OBChip(title: prefName(p), selected: model.a.list("strength_prefs").contains(p), tint: Theme.strength) { model.a.toggle("strength_prefs", p) }
                 }
@@ -1165,27 +1604,27 @@ private struct OBGym: View {
     private func equipmentName(_ e: String) -> String {
         switch e {
         case "full_gym": L("Full gym", "חדר כושר מלא")
-            case "barbell": L("Barbell + rack", "מוט + מתקן")
-            case "dumbbells": L("Dumbbells", "משקולות יד")
+        case "barbell": L("Barbell + rack", "מוט + מתקן")
+        case "dumbbells": L("Dumbbells", "משקולות יד")
         case "kettlebell": L("Kettlebell", "קטלבל")
-            case "bands": L("Bands", "גומיות")
-            case "pullup_bar": L("Pull-up bar", "מתח")
+        case "bands": L("Bands", "גומיות")
+        case "pullup_bar": L("Pull-up bar", "מתח")
         case "bench": L("Bench", "ספסל")
-            case "box": L("Plyo box", "קופסת קפיצות")
-            case "bike_trainer": L("Bike / trainer", "אופניים / טריינר")
+        case "box": L("Plyo box", "קופסת קפיצות")
+        case "bike_trainer": L("Bike / trainer", "אופניים / טריינר")
         case "treadmill": L("Treadmill", "הליכון")
-            case "hoop": L("Hoop access", "גישה לסל")
-            default: L("Track", "מסלול")
+        case "hoop": L("Hoop access", "גישה לסל")
+        default: L("Track", "מסלול")
         }
     }
     private func prefName(_ p: String) -> String {
         switch p {
         case "free_weights": L("Free weights", "משקולות חופשיות")
-            case "machines": L("Machines", "מכונות")
-            case "bodyweight": L("Bodyweight", "משקל גוף")
+        case "machines": L("Machines", "מכונות")
+        case "bodyweight": L("Bodyweight", "משקל גוף")
         case "unilateral": L("Single-leg work", "עבודה על רגל אחת")
-            case "plyometrics": L("Jumps / plyos", "קפיצות")
-            default: L("No heavy back loading", "בלי עומס כבד על הגב")
+        case "plyometrics": L("Jumps / plyos", "קפיצות / פליומטריקה")
+        default: L("No heavy back loading", "בלי עומס כבד על הגב")
         }
     }
 }
@@ -1193,19 +1632,21 @@ private struct OBGym: View {
 private struct OBStyle: View {
     var model: CoachOnboardingModel
     var body: some View {
+        let push = model.a.string("intensity_preference")
         VStack(alignment: .leading, spacing: 10) {
             OBHeader(title: L("How should your coach talk to you?", "איך המאמן ידבר איתך?"))
-            ForEach([("supportive", L("Supportive", "תומך"), L("Solid week. Sleep was short Tuesday, so today's lift is a touch lighter.", "שבוע טוב. ישנת מעט בשלישי, אז האימון היום קצת יותר קל.")),
+            ForEach([("supportive", L("Supportive", "תומך"), L("Solid week. Sleep was short Tuesday, so today's lift is a touch lighter — you'll feel better for it.", "שבוע טוב. ישנת מעט ביום שלישי, אז האימון היום קצת יותר קל — תרגיש את ההבדל.")),
                      ("direct", L("Direct", "ישיר"), L("Lift moved to Thursday: Wednesday's game. 45 min, RIR 2. Go.", "הכוח זז לחמישי: משחק ברביעי. 45 דק׳, RIR 2. קדימה.")),
-                     ("data_nerd", L("Data nerd", "חובב נתונים"), L("ACWR 1.18, HRV 6% under baseline. Holding intensity, trimming volume 10%.", "ACWR 1.18, HRV 6% מתחת לבסיס. מורידים נפח ב-10%.")),
+                     ("data_nerd", L("Data nerd", "חובב נתונים"), L("ACWR 1.18, HRV 6% under baseline. Holding intensity, trimming volume 10%.", "ACWR 1.18, HRV 6% מתחת לבסיס. שומרים על עצימות, מורידים נפח ב-10%.")),
                      ("drill_sergeant", L("Drill sergeant (light)", "סמל (קליל)"), L("No excuses today. Shoes on, 35 easy, and I mean easy.", "בלי תירוצים היום. נעליים, 35 קל, ואני מתכוון קל."))], id: \.0) { key, title, sample in
-                OBCard(selected: model.a.string("coach_tone") == key, title: title, symbol: "bubble.left.fill", action: { model.a.set("coach_tone", .string(key)) }) {
-                    Text(sample).font(.subheadline).foregroundStyle(.secondary).padding(10)
-                        .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: 14, style: .continuous)).padding(.top, 4)
+                let on = model.a.string("coach_tone") == key
+                OBCard(selected: on, title: title, symbol: "bubble.left.fill", action: { model.a.set("coach_tone", .string(key)) }) {
+                    Text(sample).font(.subheadline).foregroundStyle(on ? .primary : .secondary).padding(10)
+                        .background(on ? CoachStyle.accent.opacity(0.10) : Color(.tertiarySystemFill), in: .rect(cornerRadius: 14, style: .continuous)).padding(.top, 4)
                 }
             }
-            OBLabel(text: L("How hard to push", "כמה לדחוף"))
-            Picker(L("How hard to push", "כמה לדחוף"), selection: Binding(get: { model.a.string("intensity_preference") }, set: { model.a.set("intensity_preference", .string($0)) })) {
+            OBLabel(text: L("How hard to push", "כמה לדחוף"), hint: pushHint(push))
+            Picker(L("How hard to push", "כמה לדחוף"), selection: Binding(get: { push }, set: { model.a.set("intensity_preference", .string($0)) })) {
                 Text(L("Conservative", "זהיר")).tag("conservative"); Text(L("Standard", "רגיל")).tag("standard"); Text(L("Aggressive", "אגרסיבי")).tag("aggressive")
             }
             .pickerStyle(.segmented)
@@ -1214,14 +1655,125 @@ private struct OBStyle: View {
                 Text(L("km · kg", "ק״מ · ק״ג")).tag("metric"); Text(L("mi · lb", "מייל · ליברה")).tag("imperial")
             }
             .pickerStyle(.segmented)
-            OBLabel(text: L("Notifications", "התראות"))
-            Toggle(L("Morning brief", "תדריך בוקר"), isOn: Binding(get: { model.a.v["morning_brief"]?.boolValue ?? true }, set: { model.a.set("morning_brief", .bool($0)) }))
-                .padding(14).background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 18, style: .continuous))
-            Picker(L("Before a session", "לפני אימון"), selection: Binding(get: { model.a.string("pre_session_reminder") }, set: { model.a.set("pre_session_reminder", .string($0)) })) {
-                Text(L("Off", "כבוי")).tag("off"); Text("15′").tag("15"); Text("30′").tag("30"); Text("60′").tag("60")
+            OBLabel(text: L("Your watch", "השעון שלך"))
+            OBFlow {
+                ForEach([("garmin", "Garmin"), ("apple", "Apple Watch"), ("coros", "COROS"), ("none", L("None", "אין"))], id: \.0) { key, title in
+                    OBChip(title: title, selected: model.a.string("watch") == key) { model.a.set("watch", .string(key)) }
+                }
             }
-            .pickerStyle(.segmented)
         }
+    }
+    private func pushHint(_ p: String) -> String {
+        switch p {
+        case "conservative": L("Slower build, more recovery.", "בנייה איטית, יותר התאוששות.")
+        case "aggressive": L("Faster build when your body handles it.", "בנייה מהירה כשהגוף עומד בזה.")
+        default: L("Steady progress, ~10% a week max.", "התקדמות יציבה, עד ~10% בשבוע.")
+        }
+    }
+}
+
+/// Notifications (web: NotifyStep): morning brief, the pre-session reminder and the weekly review day.
+private struct OBNotify: View {
+    var model: CoachOnboardingModel
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            OBHeader(title: L("Stay in the loop", "להישאר מעודכן"))
+            Toggle(isOn: Binding(get: { model.a.v["morning_brief"]?.boolValue ?? true }, set: { model.a.set("morning_brief", .bool($0)) })) {
+                HStack(spacing: 14) {
+                    Image(systemName: "sun.max.fill").font(.title3).foregroundStyle(.orange)
+                        .frame(width: 44, height: 44).background(Color.orange.opacity(0.14), in: .rect(cornerRadius: 14, style: .continuous))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("Morning brief", "תדריך בוקר")).font(.headline)
+                        Text(L("Readiness and today's session, when you wake.", "מוכנות והאימון של היום, כשאתה קם.")).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .tint(CoachStyle.accent)
+            .obCard(22)
+            VStack(alignment: .leading, spacing: 12) {
+                Label { Text(L("Before a session", "לפני אימון")).font(.headline) } icon: { Image(systemName: "bell.fill").foregroundStyle(CoachStyle.accent) }
+                Picker(L("Before a session", "לפני אימון"), selection: Binding(get: { model.a.string("pre_session_reminder") }, set: { model.a.set("pre_session_reminder", .string($0)) })) {
+                    Text(L("Off", "כבוי")).tag("off"); Text(L("15 min", "15 דק׳")).tag("15"); Text(L("30 min", "30 דק׳")).tag("30"); Text(L("1 h", "שעה")).tag("60")
+                }
+                .pickerStyle(.segmented)
+            }
+            .obCard(22)
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Label { Text(L("Weekly review", "סיכום שבועי")).font(.headline) } icon: { Image(systemName: "target").foregroundStyle(.green) }
+                    Text(L("How the week went and what's next.", "איך היה השבוע ומה הלאה.")).font(.subheadline).foregroundStyle(.secondary)
+                }
+                OBDays(tint: .green, isOn: { model.a.string("weekly_review_day") == $0 }) { model.a.set("weekly_review_day", .string($0)) }
+            }
+            .obCard(22)
+        }
+    }
+}
+
+// MARK: Small shared pieces for the screens
+
+private struct OBFromGarmin: View {
+    var body: some View {
+        Label(L("From your Garmin", "מה-Garmin שלך"), systemImage: "sparkles")
+            .font(.caption.weight(.semibold)).foregroundStyle(CoachStyle.accent)
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(CoachStyle.accent.opacity(0.12), in: .capsule)
+    }
+}
+
+private enum OBMath {
+    /// Riegel's T2 = T1·(D2/D1)^1.06 (display only; the server owns VDOT).
+    static func riegel(_ seconds: Double, _ fromKm: Double, _ toKm: Double) -> Double {
+        fromKm > 0 ? seconds * pow(toKm / fromKm, 1.06) : seconds
+    }
+    /// Whole weeks from `from` to `to` (YYYY-MM-DD), counting a partial week (web: weeksBetween).
+    static func weeksBetween(_ from: String, _ to: String) -> Int? {
+        guard let a = DateOnly.parse(from), let b = DateOnly.parse(to) else { return nil }
+        let days = (b.timeIntervalSince(a) / 86_400).rounded()
+        return max(0, Int(((days + 1) / 7).rounded(.up)))
+    }
+}
+
+/// Chips that wrap onto new lines.
+private struct OBFlow<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+    var body: some View {
+        let layout = OBFlowLayout()
+        layout { content() }
+    }
+}
+
+/// Wrapping row layout (RTL is mirrored by SwiftUI).
+private struct OBFlowLayout: Layout {
+    var spacing: CGFloat = 8
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var x: CGFloat = 0, y: CGFloat = 0, row: CGFloat = 0, widest: CGFloat = 0
+        for v in subviews {
+            let s = v.sizeThatFits(.unspecified)
+            if x > 0 && x + s.width > maxWidth { y += row + spacing; x = 0; row = 0 }
+            x += s.width + spacing
+            row = max(row, s.height)
+            widest = max(widest, x - spacing)
+        }
+        return CGSize(width: proposal.width ?? widest, height: y + row)
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX, y = bounds.minY, row: CGFloat = 0
+        for v in subviews {
+            let s = v.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + s.width > bounds.maxX { y += row + spacing; x = bounds.minX; row = 0 }
+            v.place(at: CGPoint(x: x, y: y), anchor: .topLeading, proposal: ProposedViewSize(s))
+            x += s.width + spacing
+            row = max(row, s.height)
+        }
+    }
+}
+
+private extension View {
+    func obCard(_ radius: CGFloat = 20) -> some View {
+        padding(14).background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: radius, style: .continuous))
     }
 }
 
@@ -1241,13 +1793,7 @@ private struct OBReveal: View {
             }
             .frame(maxWidth: .infinity).padding(.vertical, 60)
         } else {
-            VStack(spacing: 18) {
-                ProgressView().controlSize(.large)
-                Text(L("Building your plan…", "בונים את התוכנית…")).font(.title2.weight(.bold))
-                Text(L("Locking game days · placing recovery · fitting your days · setting paces", "נועלים ימי משחק · מציבים התאוששות · מתאימים לימים · קובעים קצבים"))
-                    .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            }
-            .frame(maxWidth: .infinity).padding(.vertical, 80)
+            OBBuilding()
         }
     }
 
@@ -1255,9 +1801,14 @@ private struct OBReveal: View {
         let imperial = model.a.string("units") == "imperial"
         let unit = imperial ? L("mi", "מייל") : L("km", "ק״מ")
         let name = (Session.shared.me?.displayName ?? "").split(separator: " ").first.map(String.init) ?? ""
+        let sessions = p.week.days.reduce(0) { $0 + $1.sessions.count }
+        let totalWeeks = max(1, p.phases.reduce(0) { $0 + $1.weeks })
         VStack(alignment: .leading, spacing: 12) {
             OBHeader(kicker: L("Your plan", "התוכנית שלך"), title: L("Here's your first week, \(name)", "זה השבוע הראשון שלך, \(name)"),
-                     subtitle: p.goal.flatMap { g in g.kind == "race" ? g.distanceKm.map { "\(distanceName($0)) · \(CoachStyle.day(g.date ?? ""))" } : nil })
+                     subtitle: subtitle(p.goal))
+            if model.previewing {
+                Label(L("Updating…", "מעדכן…"), systemImage: "arrow.triangle.2.circlepath").font(.subheadline).foregroundStyle(.secondary)
+            }
             if let g = p.goal, g.kind == "race" {
                 HStack(spacing: 10) {
                     stat(L("Predicted now", "תחזית עכשיו"), g.predictedSeconds.map(fmtDuration) ?? "–", .primary)
@@ -1281,9 +1832,21 @@ private struct OBReveal: View {
                 }
                 .frame(height: 46)
                 .accessibilityElement(children: .combine)
+                HStack {
+                    Label { Text(L("You are here", "אתה כאן")) } icon: { Circle().fill(CoachStyle.accent).frame(width: 8, height: 8) }
+                        .font(.caption.weight(.semibold))
+                    Spacer()
+                    if let d = p.goal?.date {
+                        Text("\(CoachStyle.day(d)) · \(L("\(totalWeeks) weeks", "\(totalWeeks) שבועות"))").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    }
+                }
             }
             section(L("Week 1", "שבוע 1"), "calendar", CoachStyle.accent) {
                 VStack(spacing: 8) {
+                    let hours = ((p.week.totalMinutes ?? 0) / 60 * 10).rounded() / 10
+                    Text("\(L("\(sessions) sessions", "\(sessions) אימונים")) · \(L("\(p.week.hardDays ?? 0) hard days", "\(p.week.hardDays ?? 0) ימים קשים")) · \(hours.clean)\(L("h", "ש׳"))")
+                        .font(.footnote.weight(.medium)).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+
                     ForEach(p.week.days) { day in
                         HStack(alignment: .top, spacing: 10) {
                             Text(CoachStyle.day(day.date)).font(.caption.weight(.bold)).frame(width: 62, alignment: .leading).padding(.top, 8)
@@ -1312,6 +1875,7 @@ private struct OBReveal: View {
                         }
                     }
                     if !p.week.dropped.isEmpty {
+                        Text(L("Didn't fit", "לא נכנס")).font(.footnote.weight(.semibold)).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
                         ForEach(p.week.dropped, id: \.self) { d in
                             Text("\(d.title) — \(d.reason)").font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
                         }
@@ -1320,7 +1884,7 @@ private struct OBReveal: View {
             }
             section(L("Weekly load", "עומס שבועי"), "gauge.with.needle", CoachStyle.load) {
                 HStack {
-                    stat(L("Load", "עומס"), "\(Int(p.weeklyLoad.planned))", .primary)
+                    stat(p.weeklyLoad.recent.map { L("vs \(Int($0.rounded())) lately", "מול \(Int($0.rounded())) לאחרונה") } ?? L("Load", "עומס"), "\(Int(p.weeklyLoad.planned.rounded()))", .primary)
                     stat(L("Running", "ריצה"), "\((imperial ? p.startingVolume.runKm / 1.609344 : p.startingVolume.runKm).clean) \(unit)", Theme.run)
                     stat(L("Total time", "זמן כולל"), "\(p.startingVolume.minutes)′", .primary)
                 }
@@ -1331,7 +1895,7 @@ private struct OBReveal: View {
                     ForEach([(L("Easy", "קל"), pc.easy), (L("Marathon", "מרתון"), pc.marathon), (L("Threshold", "סף"), pc.threshold), (L("Interval", "אינטרוול"), pc.interval), (L("Repetition", "חזרות"), pc.repetition)], id: \.0) { n, r in
                         HStack { Text(n); Spacer(); Text(r.map { fmtPace($0, imperial: imperial) }.joined(separator: "–") + " /\(unit)").monospacedDigit().fontWeight(.semibold) }.font(.subheadline)
                     }
-                    Text("VDOT \(pc.vdot.clean)").font(.caption).foregroundStyle(.secondary)
+                    Text(L("From \(paceSource(pc.source)) · VDOT \(pc.vdot.clean)", "לפי \(paceSource(pc.source)) · VDOT \(pc.vdot.clean)")).font(.caption).foregroundStyle(.secondary)
                 } else {
                     Text(L("No paces yet — log a run or add a race time and the coach sets them.", "עדיין אין קצבים — מתעדים ריצה או מוסיפים זמן תחרות.")).font(.subheadline).foregroundStyle(.secondary)
                 }
@@ -1346,6 +1910,10 @@ private struct OBReveal: View {
                         }
                     }
                     .environment(\.layoutDirection, .leftToRight)
+                    let mx = z.maxHeartRate.map(String.init) ?? "—"
+                    let rest = z.restingHeartRate.map(String.init) ?? "—"
+                    let method = z.method == "reserve" ? L("heart-rate reserve", "רזרבת דופק") : z.method == "max" ? L("% of max", "% מהמרבי") : z.method
+                    Text(L("Max \(mx) · rest \(rest) · \(method)", "מרבי \(mx) · מנוחה \(rest) · \(method)")).font(.caption).foregroundStyle(.secondary)
                 } else {
                     Text(L("No max heart rate in your data yet, so no zones.", "עדיין אין דופק מרבי בנתונים, אז אין אזורים.")).font(.subheadline).foregroundStyle(.secondary)
                 }
@@ -1360,7 +1928,35 @@ private struct OBReveal: View {
         }
     }
 
+    private func paceSource(_ s: String) -> String {
+        switch s {
+        case "best_run": L("best recent run", "הריצה הטובה האחרונה")
+        case "garmin_vo2max": L("Garmin VO2max", "VO2max של Garmin")
+        case "race": L("your race", "התחרות שלך")
+        default: s
+        }
+    }
+
+    /// "5K on 12 March" for a race, "Built around get fitter" otherwise (web: raceTitle / noRaceTitle).
+    private func subtitle(_ g: CoachOnboardingPreview.Goal?) -> String {
+        if let g, g.kind == "race", let d = g.date {
+            let dist = g.distanceKm.map(distanceName) ?? ""
+            return L("\(dist) on \(CoachStyle.day(d))", "\(dist) ב-\(CoachStyle.day(d))")
+        }
+        let goal: String = switch g?.kind ?? "general_fitness" {
+        case "basketball_performance": L("basketball season", "עונת כדורסל")
+        case "jump_higher": L("jump higher", "לקפוץ גבוה יותר")
+        case "body_comp": L("lose fat", "לרדת בשומן")
+        case "strength": L("get stronger", "להתחזק")
+        case "return_from_injury": L("come back from injury", "לחזור מפציעה")
+        case "race": L("a race", "תחרות ריצה")
+        default: L("get fitter", "להיות בכושר")
+        }
+        return L("Built around \(goal)", "נבנה סביב \(goal)")
+    }
+
     private func stat(_ label: String, _ value: String, _ tint: Color) -> some View {
+
         VStack(alignment: .leading, spacing: 2) {
             Text(label).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             Text(value).font(.title2.weight(.bold)).monospacedDigit().foregroundStyle(tint)
@@ -1405,7 +2001,10 @@ private struct OBReveal: View {
         case "hard_cap": return L("\(p["hardDays"]?.intValue ?? 0) hard days this week; your limit is \(p["max"]?.intValue ?? 0).", "\(p["hardDays"]?.intValue ?? 0) ימים קשים השבוע; המגבלה שלך \(p["max"]?.intValue ?? 0).")
         case "injury": return L("Your \(CoachPainAreas.title(p["area"]?.string ?? "")) is marked as hurting: no plyos or sprints until it settles.", "ה\(CoachPainAreas.title(p["area"]?.string ?? "")) מסומן ככואב: בלי קפיצות וספרינטים עד שזה נרגע.")
         case "deload": return L("Your data shows carried fatigue, so week 1 is a lighter deload week.", "הנתונים מראים עייפות מצטברת, אז שבוע 1 קל.")
-        case "paces_from": return L("Paces come from VDOT \(p["vdot"]?.number?.clean ?? "–").", "הקצבים לפי VDOT \(p["vdot"]?.number?.clean ?? "–").")
+        case "paces_from":
+            let src = paceSource(p["source"]?.string ?? "")
+            let v = p["vdot"]?.number?.clean ?? "–"
+            return L("Paces come from \(src) (VDOT \(v)).", "הקצבים לפי \(src) (VDOT \(v)).")
         case "paces_missing": return L("No pace data yet: runs are by effort and heart rate for now.", "עדיין אין נתוני קצב: בינתיים לפי תחושה ודופק.")
         case "dropped": return L("\(p["count"]?.intValue ?? 0) session(s) didn't fit your days without breaking a rule.", "\(p["count"]?.intValue ?? 0) אימונים לא נכנסו בלי לשבור כלל.")
         default: return nil
@@ -1439,7 +2038,7 @@ private struct OnboardingTweakSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button(L("Cancel", "ביטול")) { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(L("Update", "עדכון")) { apply() }.disabled(!days.values.contains(true))
+                    Button(L("Update preview", "עדכון התצוגה")) { apply() }.disabled(!days.values.contains(true))
                 }
             }
             .onAppear { for d in OnboardingAnswers.weekdays { days[d] = model.a.dayOn(d) } }
@@ -1458,5 +2057,49 @@ private struct OnboardingTweakSheet: View {
         Task { try? await CoachAPI.saveOnboardingProgress(step: OnboardingStep.reveal.rawValue, answers: body) }
         Task { await model.runPreview() }
         dismiss()
+    }
+}
+
+/// Shown while the first preview is computed: the plan "assembling" with the real rules it applies (web: Building).
+private struct OBBuilding: View {
+    @State private var done = 0
+    private var steps: [String] {
+        [L("Locking your game days", "נועלים את ימי המשחק"), L("Placing recovery after games", "מציבים התאוששות אחרי משחקים"),
+         L("Fitting sessions to your days", "מתאימים אימונים לימים שלך"), L("Setting paces and zones", "קובעים קצבים ואזורים"),
+         L("Checking 25 safety rules", "בודקים 25 כללי בטיחות")]
+    }
+    var body: some View {
+        VStack(spacing: 24) {
+            ZStack {
+                Circle().fill(AngularGradient(colors: [CoachStyle.accent, Theme.hoops, .green, CoachStyle.accent], center: .center)).frame(width: 112, height: 112)
+                Circle().fill(Color(.systemGroupedBackground)).frame(width: 100, height: 100)
+                Image(systemName: "sparkles").font(.system(size: 36, weight: .semibold)).foregroundStyle(CoachStyle.accent)
+                    .symbolEffect(.pulse, options: .repeating)
+            }
+            .accessibilityHidden(true)
+            Text(L("Building your plan…", "בונים את התוכנית…")).font(.title2.weight(.bold)).accessibilityAddTraits(.isHeader)
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(Array(steps.enumerated()), id: \.offset) { i, s in
+                    HStack(spacing: 12) {
+                        ZStack {
+                            Circle().fill(i < done ? Color.green : Color(.tertiarySystemFill)).frame(width: 24, height: 24)
+                            if i < done { Image(systemName: "checkmark").font(.caption.weight(.bold)).foregroundStyle(.white) }
+                        }
+                        Text(s).font(.subheadline)
+                    }
+                    .opacity(i < done ? 1 : 0.4)
+                }
+            }
+            .frame(maxWidth: 300, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity).padding(.vertical, 40)
+        .animation(.easeOut(duration: 0.3), value: done)
+        .task {
+            while done < steps.count {
+                try? await Task.sleep(for: .milliseconds(420))
+                if Task.isCancelled { return }
+                done += 1
+            }
+        }
     }
 }

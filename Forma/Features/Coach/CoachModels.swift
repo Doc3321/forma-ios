@@ -143,7 +143,16 @@ struct CoachSync: Codable, Sendable, Hashable {
 }
 
 /// GET /api/coach/me/today: the morning brief.
-struct CoachToday: Codable, Sendable, Hashable {
+struct CoachHrvGate: Decodable, Sendable, Hashable {
+    var state: String           // in_band | below | above | insufficient
+    var mean7: Double?
+    var low: Double?
+    var high: Double?
+    var validNights7: Int?
+    var message: String?
+}
+
+struct CoachToday: Decodable, Sendable, Hashable {
     var date: String
     var readiness: CoachReadiness
     var session: CoachTodaySession?
@@ -159,6 +168,11 @@ struct CoachToday: Codable, Sendable, Hashable {
     var headline: String
     var headlineText: String
     var sync: CoachSync
+    /// Top-level coach additions (docs/coach-api.md §7); optional until every server has them.
+    var narration: String?
+    var safety: CoachSafetyCard?
+    var coachSessions: [CoachSessionView]?
+    var hrvGate: CoachHrvGate?
 }
 
 struct CoachTrendDay: Codable, Sendable, Hashable, Identifiable {

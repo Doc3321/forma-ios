@@ -108,6 +108,7 @@ struct CoachView: View {
     @State private var chatOpen = false
     @State private var onboarding = false
     @AppStorage("coach.onboardingSkipped") private var onboardingSkipped = false
+    @State private var notOnboarded = false
 
     var body: some View {
         ScrollView {
@@ -121,6 +122,7 @@ struct CoachView: View {
                         .buttonStyle(.glassProminent)
                         .tint(CoachStyle.accent)
                         .accessibilityIdentifier("coach.ask")
+                        if notOnboarded && !onboardingSkipped { onboardingPrompt }
                     }
                     if !s.available {
                         Text("The personal coach is available to this server's owner only.").foregroundStyle(.secondary)
@@ -165,16 +167,43 @@ struct CoachView: View {
             }
         }
         .sheet(isPresented: $chatOpen) { CoachChatView() }
-        .fullScreenCover(isPresented: $onboarding) { CoachOnboardingView {} }
-        // The coach setup flow, once, until answered (or put off with "Later").
-        .task {
-            guard !onboardingSkipped else { return }
-            if let s = try? await CoachAPI.settings(), !s.onboarded { onboarding = true }
-        }
+        .fullScreenCover(isPresented: $onboarding, onDismiss: { Task { await checkOnboarded() } }) { CoachOnboardingView { notOnboarded = false } }
+        // Until the coach is set up: a "Set up your coach" card (web: OnboardingPrompt); "Skip for now" hides it on this device.
+        .task { await checkOnboarded() }
         .live(status, every: (status.value?.backfilling ?? false) || (status.value?.syncRequested ?? false) ? 5 : 60)
     }
 
+    private func checkOnboarded() async {
+        if let s = try? await CoachAPI.settings() { notOnboarded = !s.onboarded }
+    }
+
+    private var onboardingPrompt: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "sparkles").font(.title3).foregroundStyle(.white)
+                    .frame(width: 40, height: 40).background(CoachStyle.accent, in: .rect(cornerRadius: 12, style: .continuous))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(CoachL10n.pick("Set up your coach", "הגדרת המאמן")).font(.headline)
+                    Text(CoachL10n.pick("About 4 minutes: your goals, days and games, then a preview of your first week before anything is saved.",
+                                        "בערך 4 דקות: מטרות, ימים ומשחקים, ואז תצוגה של השבוע הראשון לפני שמשהו נשמר.")).font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+            HStack(spacing: 8) {
+                Button(CoachL10n.pick("Start", "להתחיל")) { onboarding = true }
+                    .buttonStyle(.glassProminent).tint(CoachStyle.accent)
+                    .accessibilityIdentifier("coach.onboarding.start")
+                Button(CoachL10n.pick("Skip for now", "דילוג בינתיים")) { onboardingSkipped = true }
+                    .buttonStyle(.glass)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.background.secondary, in: .rect(cornerRadius: 22, style: .continuous))
+    }
+
     private var connectCta: some View {
+
         VStack(alignment: .leading, spacing: 10) {
             Image(systemName: "applewatch").font(.title2).foregroundStyle(Color(.systemBackground))
                 .frame(width: 44, height: 44).background(Color.primary, in: .rect(cornerRadius: 12, style: .continuous))
@@ -251,7 +280,7 @@ struct CoachTodaySection: View {
                 .accessibilityElement(children: .combine)
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Readiness").font(.footnote).foregroundStyle(.secondary)
-                    Text(d.headlineText).font(.headline)
+                    Text(d.narration ?? d.headlineText).font(.headline)
                     Text(confidence(r)).font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -270,6 +299,17 @@ struct CoachTodaySection: View {
                 .background((f.severity == "alert" ? Theme.urgent : CoachStyle.load).opacity(0.1), in: .rect(cornerRadius: 14, style: .continuous))
             }
 
+            if let s = d.safety { CoachSafetyCardView(card: s) }
+            if let g = d.hrvGate, g.state != "in_band", let m = g.message, !m.isEmpty {
+                Text(m).font(.subheadline).foregroundStyle(.secondary)
+                    .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: 14, style: .continuous))
+            }
+            if let sessions = d.coachSessions, !sessions.isEmpty {
+                SectionHeader(title: CoachL10n.pick("Today's session", "האימון של היום"))
+                ForEach(sessions) { cs in CoachSessionCardView(session: cs) }
+            }
+
             if !d.proposals.isEmpty {
                 SectionHeader(title: String(localized: "Suggested change"))
                 ForEach(d.proposals) { p in CoachProposalCard(p: p) }
@@ -280,6 +320,9 @@ struct CoachTodaySection: View {
                 if let s = d.session {
                     Text(s.title).font(.headline)
                     Text("\(s.targetKm.clean) km · \(s.status)").font(.footnote).foregroundStyle(.secondary)
+                    CoachAskButton(context: CoachChatContext(sessionId: s.id, label: "\(CoachStyle.day(s.date)) · \(s.title)"), style: .wide)
+                        .padding(.top, 6)
+
                 } else {
                     Text("No run planned today")
                 }

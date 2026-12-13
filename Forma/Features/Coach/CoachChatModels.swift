@@ -28,12 +28,20 @@ struct CoachChatStatus: Decodable, Sendable, Hashable {
     @MainActor var bannerText: String? {
         guard !enabled else { return nil }
         switch reason {
-        case "no_key": return CoachL10n.isHebrew ? "המאמן החכם כבוי: יש להוסיף ANTHROPIC_API_KEY" : "AI coach off: add ANTHROPIC_API_KEY"
-        case "disabled": return String(localized: "AI coach is turned off")
-        case "hard_cap": return String(localized: "Monthly AI budget reached. The coach's cards keep working.")
-        default: return message ?? String(localized: "AI coach is turned off")
+        case "no_key": return CoachL10n.pick("AI coach off: add your Anthropic key in Coach settings", "המאמן החכם כבוי: הוסיפו מפתח Anthropic בהגדרות המאמן")
+        case "disabled": return CoachL10n.pick("AI coach is turned off", "המאמן החכם כבוי")
+        case "hard_cap": return CoachL10n.pick("Monthly AI budget reached. The coach's cards keep working.", "תקציב ה-AI החודשי נוצל. הכרטיסים של המאמן ממשיכים לעבוד.")
+        default: return message ?? CoachL10n.pick("AI coach is turned off", "המאמן החכם כבוי")
         }
     }
+
+    /// "AI budget nearly used: $24 of $40 this month" while the AI is on but past the soft cap (nil otherwise).
+    @MainActor var softCapText: String? {
+        guard enabled, budget == "soft", let spend = spendMonthUsd, let cap = hardCapUsd else { return nil }
+        let f: (Double) -> String = { $0.formatted(.currency(code: "USD").precision(.fractionLength(2))) }
+        return CoachL10n.pick("AI budget nearly used: \(f(spend)) of \(f(cap)) this month", "תקציב ה-AI כמעט נוצל: \(f(spend)) מתוך \(f(cap)) החודש")
+    }
+
 }
 
 struct CoachThread: Decodable, Sendable, Hashable, Identifiable {

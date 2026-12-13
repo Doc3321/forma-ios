@@ -130,12 +130,23 @@ struct CoachSettingRow: View {
             }
         case "raceTarget", "fitness":
             NavigationLink { CoachObjectFieldsEditor(def: def, value: Binding(get: { current }, set: { value = $0 })) } label: {
-                LabeledContent(def.title) { Text(current?.displayText ?? "–").lineLimit(1) }
+                LabeledContent(def.title) { Text(objectSummary).lineLimit(1) }
             }
         default:
             // A setting type this app version doesn't know: show it, read-only.
             LabeledContent(def.title) { Text(current?.displayText ?? "–").lineLimit(2) }
         }
+    }
+
+    /// "21.1 km · 12 Mar · 1:45:00" for a race; the source for fitness.
+    private var objectSummary: String {
+        let o = current?.objectValue ?? [:]
+        if def.type == "raceTarget" {
+            let parts = [o["distanceKm"]?.number.map { "\($0.clean) km" }, o["date"]?.string.map(CoachStyle.day),
+                         o["targetSeconds"]?.intValue.map(CoachObjectFieldsEditor.hms)].compactMap { $0 }
+            return parts.isEmpty ? CoachL10n.pick("No race", "אין תחרות") : parts.joined(separator: " · ")
+        }
+        return CoachObjectFieldsEditor.sourceTitle(o["source"]?.string ?? "garmin")
     }
 
     /// One-line summary for settings edited on their own screen.
@@ -439,20 +450,28 @@ struct CoachObjectFieldsEditor: View {
                     if let d = o["date"]?.string {
                         DatePicker(CoachL10n.pick("Date", "תאריך"), selection: Binding(get: { DateOnly.parse(d) ?? Date() }, set: { set("date", .string(DateOnly.string($0))) }), in: Date()..., displayedComponents: .date)
                     }
-                    number(CoachL10n.pick("Target time (seconds)", "זמן יעד (שניות)"), "targetSeconds")
+                    LabeledContent(CoachL10n.pick("Target time", "זמן יעד")) {
+                        TextField("0:45:00", text: $targetText)
+                            .keyboardType(.numbersAndPunctuation)
+                            .multilineTextAlignment(.trailing)
+                            .monospacedDigit()
+                            .environment(\.layoutDirection, .leftToRight)
+                            .onSubmit { commitTarget() }
+                            .onChange(of: targetText) { _, _ in commitTarget() }
+                    }
                 }
                 Section { Button(CoachL10n.pick("Clear race", "ניקוי התחרות"), role: .destructive) { value = .object(["distanceKm": .null, "date": .null, "targetSeconds": .null]) } }
             } else {
                 Section {
                     Picker(CoachL10n.pick("Based on", "לפי"), selection: Binding(get: { o["source"]?.string ?? "garmin" }, set: { set("source", .string($0)) })) {
-                        Text(CoachL10n.pick("My Garmin", "ה-Garmin שלי")).tag("garmin")
-                        Text(CoachL10n.pick("A recent race", "תחרות אחרונה")).tag("race")
-                        Text(CoachL10n.pick("Weekly distance", "נפח שבועי")).tag("weekly")
-                        Text(CoachL10n.pick("Starting from zero", "מתחיל מאפס")).tag("none")
+                        ForEach(["garmin", "race", "weekly", "none"], id: \.self) { Text(Self.sourceTitle($0)).tag($0) }
                     }
                     if o["source"]?.string == "race" {
                         number(CoachL10n.pick("Race distance (km)", "מרחק תחרות (ק״מ)"), "raceDistanceKm")
                         number(CoachL10n.pick("Race time (seconds)", "זמן תחרות (שניות)"), "raceSeconds")
+                        if let s = o["raceSeconds"]?.intValue, s > 0 {
+                            LabeledContent(CoachL10n.pick("Time", "זמן"), value: Self.hms(s)).monospacedDigit()
+                        }
                     }
                     number(CoachL10n.pick("Weekly km", "ק״מ בשבוע"), "weeklyKm")
                     number(CoachL10n.pick("Longest run (km)", "ריצה ארוכה (ק״מ)"), "longestRunKm")
@@ -460,9 +479,34 @@ struct CoachObjectFieldsEditor: View {
             }
         }
         .navigationTitle(def.title)
+        .onAppear { targetText = o["targetSeconds"]?.intValue.map(Self.hms) ?? "" }
+    }
+
+    @State private var targetText = ""
+
+    /// "1:45:00" / "45:00" → seconds; empty clears the target. Anything unparseable is left alone until it parses.
+    private func commitTarget() {
+        let raw = targetText.trimmingCharacters(in: .whitespaces)
+        if raw.isEmpty { if o["targetSeconds"]?.intValue != nil { set("targetSeconds", .null) }; return }
+        let parts = raw.split(separator: ":").map { Int($0) }
+        guard !parts.isEmpty, parts.count <= 3, parts.allSatisfy({ $0 != nil }) else { return }
+        let secs = parts.compactMap { $0 }.reduce(0) { $0 * 60 + $1 }
+        if secs > 0, secs != o["targetSeconds"]?.intValue { set("targetSeconds", .number(Double(secs))) }
+    }
+
+    static func hms(_ s: Int) -> String { String(format: "%d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60) }
+
+    @MainActor static func sourceTitle(_ s: String) -> String {
+        switch s {
+        case "race": CoachL10n.pick("A recent race or time trial", "תחרות או מבחן זמן אחרון")
+        case "weekly": CoachL10n.pick("Tell you my weekly distance", "להגיד את הנפח השבועי")
+        case "none": CoachL10n.pick("I'm starting from zero", "מתחיל מאפס")
+        default: CoachL10n.pick("Estimate from my Garmin", "הערכה מה-Garmin שלי")
+        }
     }
 
     private func set(_ key: String, _ v: JSONValue) {
+
         var next = o
         next[key] = v
         value = .object(next)

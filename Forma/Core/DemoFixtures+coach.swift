@@ -95,6 +95,9 @@ private enum CoachDemo {
     static func routes() -> [String: String] {
         [
             "GET /api/coach/chat/status": #"{"enabled":true,"reason":"ok","message":null,"spendMonthUsd":3.12,"softCapUsd":25,"hardCapUsd":40,"budget":"normal","models":{"chat":"demo","planner":"demo","summary":"demo"}}"#,
+            "GET /api/coach/chat/key": #"{"source":"settings","last4":"x9Qa"}"#,
+            "PUT /api/coach/chat/key": #"{"source":"settings","last4":"x9Qa"}"#,
+            "DELETE /api/coach/chat/key": #"{"source":"none","last4":null}"#,
             "GET /api/coach/chat/threads": #"{"threads":[{"id":"t1","title":"Game week","createdAt":"\#(day(0))T08:00:00Z","updatedAt":"\#(day(0))T08:00:05Z","lastMessagePreview":"I'd move intervals to Saturday."}]}"#,
             "POST /api/coach/chat/threads": #"{"id":"t2","title":"New conversation","createdAt":"\#(day(0))T09:00:00Z","updatedAt":"\#(day(0))T09:00:00Z","lastMessagePreview":null}"#,
             "GET /api/coach/chat/": #"{"thread":{"id":"t1","title":"Game week"},"messages":\#(messages())}"#,

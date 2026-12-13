@@ -20,7 +20,13 @@ struct CoachChatView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
-                        if let banner = store.aiStatus?.bannerText { aiBanner(banner) }
+                        if let banner = store.aiStatus?.bannerText { aiBanner(banner, addKey: store.aiStatus?.reason == "no_key") }
+                        if let soft = store.aiStatus?.softCapText {
+                            Text(soft).font(.footnote).foregroundStyle(.secondary)
+                                .padding(.horizontal, 12).padding(.vertical, 8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: 14, style: .continuous))
+                        }
                         if store.messages.isEmpty && !store.loading { starters }
                         ForEach(store.messages) { m in
                             CoachMessageRow(message: m, store: store, isLast: m.id == store.messages.last?.id) { reply in send(reply) }
@@ -41,17 +47,17 @@ struct CoachChatView: View {
             }
             .background(Color(.systemGroupedBackground))
             .safeAreaInset(edge: .bottom) { composer }
-            .navigationTitle(store.threads.first { $0.id == store.threadId }?.title ?? String(localized: "Coach"))
+            .navigationTitle(store.threads.first { $0.id == store.threadId }?.title ?? CoachL10n.pick("Coach", "מאמן"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: { Image(systemName: "xmark") }.accessibilityLabel(Text("Close"))
+                    Button { dismiss() } label: { Image(systemName: "xmark") }.accessibilityLabel(Text(CoachL10n.pick("Close", "סגירה")))
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button { showThreads = true } label: { Image(systemName: "list.bullet") }
-                        .accessibilityLabel(Text("Conversations"))
+                        .accessibilityLabel(Text(CoachL10n.pick("Conversations", "שיחות")))
                     Button { store.newThread() } label: { Image(systemName: "square.and.pencil") }
-                        .accessibilityLabel(Text("New conversation"))
+                        .accessibilityLabel(Text(CoachL10n.pick("New conversation", "שיחה חדשה")))
                         .disabled(store.isStreaming)
                 }
             }
@@ -74,23 +80,34 @@ struct CoachChatView: View {
 
     // MARK: Pieces
 
-    private func aiBanner(_ text: String) -> some View {
-        Label(text, systemImage: "bolt.slash.fill")
-            .font(.footnote.weight(.medium))
-            .foregroundStyle(CoachStyle.load)
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(CoachStyle.load.opacity(0.12), in: .rect(cornerRadius: 14, style: .continuous))
-            .accessibilityElement(children: .combine)
+    /// The AI-off / budget banner (copy fixed by the contract). No key → "Add key" opens the AI coach key screen.
+    private func aiBanner(_ text: String, addKey: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Label(text, systemImage: "exclamationmark.triangle.fill")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(CoachStyle.load)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if addKey {
+                NavigationLink {
+                    CoachAIKeyScreen { Task { await store.refreshStatus() } }
+                } label: {
+                    Text(CoachL10n.pick("Add key", "הוספת מפתח")).font(.footnote.weight(.semibold)).underline()
+                }
+                .accessibilityIdentifier("coach.addKey")
+            }
+        }
+        .padding(12)
+        .background(CoachStyle.load.opacity(0.12), in: .rect(cornerRadius: 14, style: .continuous))
     }
+
 
     private var starters: some View {
         VStack(alignment: .leading, spacing: 12) {
             Image(systemName: "bubble.left.and.text.bubble.right.fill")
                 .font(.largeTitle).foregroundStyle(CoachStyle.accent)
                 .accessibilityHidden(true)
-            Text("Ask your coach").font(.title2.weight(.bold))
-            Text("Plans, swaps, workouts and why your body feels the way it does. Every change waits for your OK.")
+            Text(CoachL10n.pick("Ask your coach", "שאל את המאמן")).font(.title2.weight(.bold))
+            Text(CoachL10n.pick("Plans, swaps, workouts and why your body feels the way it does. Every change waits for your OK.", "תוכניות, החלפות, אימונים ולמה הגוף מרגיש כמו שהוא מרגיש. כל שינוי מחכה לאישור שלך."))
                 .font(.subheadline).foregroundStyle(.secondary)
             ForEach(store.starters(), id: \.self) { s in
                 Button { send(s) } label: {
@@ -104,7 +121,7 @@ struct CoachChatView: View {
                     .background(.background.secondary, in: .rect(cornerRadius: 16, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .accessibilityHint(Text("Sends this to the coach"))
+                .accessibilityHint(Text(CoachL10n.pick("Sends this to the coach", "שולח את זה למאמן")))
             }
         }
         .padding(.top, 12)
@@ -115,9 +132,9 @@ struct CoachChatView: View {
             if let ctx = store.context, let label = ctx.label {
                 HStack(spacing: 6) {
                     Image(systemName: "paperclip").font(.caption)
-                    Text("About: \(label)").font(.caption.weight(.semibold)).lineLimit(1)
+                    Text(CoachL10n.pick("About: \(label)", "בנושא: \(label)")).font(.caption.weight(.semibold)).lineLimit(1)
                     Button { store.context = nil } label: { Image(systemName: "xmark.circle.fill") }
-                        .accessibilityLabel(Text("Remove context"))
+                        .accessibilityLabel(Text(CoachL10n.pick("Remove context", "הסרת ההקשר")))
                 }
                 .padding(.horizontal, 10).padding(.vertical, 6)
                 .foregroundStyle(CoachStyle.accent)
@@ -125,7 +142,7 @@ struct CoachChatView: View {
             }
             HStack(alignment: .bottom, spacing: 8) {
                 // Dictation comes from the system keyboard's microphone; nothing extra to wire up.
-                TextField(String(localized: "Message the coach"), text: $draft, axis: .vertical)
+                TextField(CoachL10n.pick("Message the coach", "כתבו למאמן…"), text: $draft, axis: .vertical)
                     .lineLimit(1...6)
                     .focused($focused)
                     .submitLabel(.send)
@@ -147,7 +164,7 @@ struct CoachChatView: View {
                 .buttonStyle(.plain)
                 .disabled(store.phase == .recovering || (store.phase == .idle && draft.trimmed.isEmpty))
                 .opacity(store.phase == .idle && draft.trimmed.isEmpty ? 0.4 : 1)
-                .accessibilityLabel(store.phase == .sending ? Text("Stop the reply") : Text("Send"))
+                .accessibilityLabel(store.phase == .sending ? Text(CoachL10n.pick("Stop the reply", "עצירת התשובה")) : Text(CoachL10n.pick("Send", "שליחה")))
                 .padding(4)
             }
             .glassEffect(.regular, in: .rect(cornerRadius: 24, style: .continuous))
@@ -173,7 +190,7 @@ struct CoachMessageRow: View {
                     .padding(.horizontal, 14).padding(.vertical, 10)
                     .foregroundStyle(.white)
                     .background(CoachStyle.accent, in: .rect(cornerRadius: 20, style: .continuous))
-                    .accessibilityLabel(Text("You: \(message.plainText)"))
+                    .accessibilityLabel(Text(CoachL10n.pick("You: \(message.plainText)", "אתה: \(message.plainText)")))
             }
         } else {
             VStack(alignment: .leading, spacing: 10) {
@@ -184,13 +201,13 @@ struct CoachMessageRow: View {
                     if isLast, let label = store.statusLabel {
                         CoachShimmer(text: label)
                     } else if message.blocks.isEmpty {
-                        CoachShimmer(text: String(localized: "Thinking…"))
+                        CoachShimmer(text: CoachL10n.pick("Thinking…", "חושב…"))
                     }
                 }
                 if message.state == "interrupted" {
-                    Label("Stopped", systemImage: "stop.circle").font(.caption).foregroundStyle(.secondary)
+                    Label(CoachL10n.pick("Stopped", "נעצר"), systemImage: "stop.circle").font(.caption).foregroundStyle(.secondary)
                 } else if message.state == "failed" {
-                    Label("The reply failed. Try again.", systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(Theme.urgent)
+                    Label(CoachL10n.pick("The reply failed. Try again.", "התשובה נכשלה. נסו שוב."), systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(Theme.urgent)
                 }
                 if isLast && !store.isStreaming && !message.quickReplies.isEmpty {
                     CoachQuickReplies(items: message.quickReplies, onTap: onReply)
@@ -279,7 +296,7 @@ struct CoachQuickReplies: View {
                         Text(item).font(.subheadline.weight(.semibold)).padding(.horizontal, 14).padding(.vertical, 8)
                     }
                     .buttonStyle(.glass)
-                    .accessibilityHint(Text("Sends this reply"))
+                    .accessibilityHint(Text(CoachL10n.pick("Sends this reply", "שולח את התשובה הזו")))
                 }
             }
         }
@@ -298,7 +315,7 @@ struct CoachThreadListView: View {
                 Button {
                     store.newThread()
                     dismiss()
-                } label: { Label("New conversation", systemImage: "square.and.pencil") }
+                } label: { Label(CoachL10n.pick("New conversation", "שיחה חדשה"), systemImage: "square.and.pencil") }
                 ForEach(store.threads) { t in
                     Button {
                         Task { await store.open(t.id) }
@@ -306,7 +323,7 @@ struct CoachThreadListView: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 3) {
                             HStack {
-                                Text(t.title ?? String(localized: "Conversation")).font(.headline).lineLimit(1)
+                                Text(t.title ?? CoachL10n.pick("Conversation", "שיחה")).font(.headline).lineLimit(1)
                                 Spacer()
                                 if let d = t.updatedAt ?? t.createdAt { Text(d.ago).font(.caption).foregroundStyle(.secondary) }
                             }
@@ -316,14 +333,14 @@ struct CoachThreadListView: View {
                     }
                     .listRowBackground(t.id == store.threadId ? CoachStyle.accent.opacity(0.1) : nil)
                     .swipeActions {
-                        Button(role: .destructive) { Task { await store.delete(t.id) } } label: { Label("Delete", systemImage: "trash") }
+                        Button(role: .destructive) { Task { await store.delete(t.id) } } label: { Label(CoachL10n.pick("Delete", "מחיקה"), systemImage: "trash") }
                     }
                 }
             }
-            .overlay { if store.threads.isEmpty { EmptyState(symbol: "bubble.left.and.bubble.right", title: String(localized: "No conversations yet"), detail: String(localized: "Ask the coach anything to start one.")) } }
-            .navigationTitle("Conversations")
+            .overlay { if store.threads.isEmpty { EmptyState(symbol: "bubble.left.and.bubble.right", title: CoachL10n.pick("No conversations yet", "עדיין אין שיחות"), detail: CoachL10n.pick("Ask the coach anything to start one.", "שאלו את המאמן כל דבר כדי להתחיל.")) } }
+            .navigationTitle(CoachL10n.pick("Conversations", "שיחות"))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button(CoachL10n.pick("Done", "סיום")) { dismiss() } } }
             .task { await store.reloadThreads() }
         }
     }
@@ -347,10 +364,10 @@ struct CoachAskButton: View {
                 switch style {
                 case .icon:
                     Button { open = true } label: { Image(systemName: "bubble.left.and.text.bubble.right") }
-                        .accessibilityLabel(context == nil ? Text("Ask coach") : Text("Ask about this session"))
+                        .accessibilityLabel(context == nil ? Text(CoachL10n.pick("Ask coach", "שאל את המאמן")) : Text(CoachL10n.pick("Ask about this session", "לשאול על האימון הזה")))
                 case .wide:
                     Button { open = true } label: {
-                        Label(context == nil ? String(localized: "Ask coach") : String(localized: "Ask about this session"),
+                        Label(context == nil ? CoachL10n.pick("Ask coach", "שאל את המאמן") : CoachL10n.pick("Ask about this session", "לשאול על האימון הזה"),
                               systemImage: "bubble.left.and.text.bubble.right").frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.glass)
