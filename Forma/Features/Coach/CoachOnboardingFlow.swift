@@ -228,8 +228,17 @@ struct OnboardingAnswers: Sendable {
     var splitUpper: Int { v["strength_split"]?["upper"]?.intValue ?? 2 }
     var splitLower: Int { v["strength_split"]?["lower"]?.intValue ?? 2 }
 
-    /// Upper/lower split: strength sessions per week = upper + lower, so `sport_mix` follows the split.
+    /// Automatic split: upper at least 2 (your routines), legs 1–2; the server plans the same count.
+    var autoStrengthSessions: Int { max(2, splitUpper) + min(2, max(1, splitLower)) }
+
+    /// Upper/lower split: strength sessions per week = upper + lower, so `sport_mix` follows the split. Automatic: the count is
+    /// derived from the split too (0, no strength chosen, stays 0).
     mutating func syncStrengthToSplit() {
+        if split == "auto" {
+            guard sessions("strength") > 0 else { return }
+            setIn("sport_mix", ["strength", "sessions"], .number(Double(autoStrengthSessions)))
+            return
+        }
         guard split == "upper_lower" else { return }
         setIn("sport_mix", ["strength", "sessions"], .number(Double(splitUpper + splitLower)))
     }
@@ -243,6 +252,11 @@ struct OnboardingAnswers: Sendable {
     /// Strength sessions changed on the sports step: an upper/lower split is re-divided to match (or goes back to automatic at 0).
     mutating func setStrengthSessions(_ n: Int) {
         setIn("sport_mix", ["strength", "sessions"], .number(Double(n)))
+        if split == "auto" {
+            // Automatic: the stepper only turns strength on or off; the count follows the split.
+            if n > 0 { setIn("sport_mix", ["strength", "sessions"], .number(Double(autoStrengthSessions))) }
+            return
+        }
         guard split == "upper_lower" else { return }
         if n <= 0 { setIn("strength_split", ["split"], .string("auto")); return }
         let upper = min(4, n - n / 2), lower = min(4, n / 2)
@@ -435,13 +449,10 @@ final class CoachOnboardingModel {
         }
     }
 
-    /// The recommended split when the athlete hasn't chosen one: upper/lower once there are 4+ strength sessions.
+    /// Automatic already plans upper/lower (your routines + the coach's leg sessions), so the count just follows the split.
     private func recommendSplit() {
         guard !splitTouched, a.split == "auto" else { return }
-        let n = a.sessions("strength")
-        guard n >= 4 else { return }
-        a.setIn("strength_split", ["split"], .string("upper_lower"))
-        a.setStrengthSessions(n)
+        a.syncStrengthToSplit()
     }
 
     /// Garmin pre-fill, only where the athlete hasn't answered: usual basketball slots as games, fitness, runs per week.
