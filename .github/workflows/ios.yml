@@ -44,8 +44,20 @@ jobs:
         run: |
           mkdir -p build
           set -o pipefail
-          xcodebuild test -project Forma.xcodeproj -scheme Forma -destination "id=${{ steps.sim.outputs.udid }}" \
-            -resultBundlePath build/Tests.xcresult CODE_SIGNING_ALLOWED=NO FORMA_TEAM_ID= 2>&1 | tee build/xcodebuild.log | xcbeautify || true
+          run_tests() {
+            rm -rf build/Tests.xcresult
+            xcodebuild test -project Forma.xcodeproj -scheme Forma -destination "id=${{ steps.sim.outputs.udid }}" \
+              -resultBundlePath build/Tests.xcresult CODE_SIGNING_ALLOWED=NO FORMA_TEAM_ID= 2>&1 | tee build/xcodebuild.log | xcbeautify || true
+          }
+          run_tests
+          # The UI-test runner sometimes crashes while bootstrapping on hosted runners (XCTWaiter stall,
+          # "never finished bootstrapping"), before any test runs. Retry once on that crash only; real failures still fail.
+          if ! grep -q "\*\* TEST SUCCEEDED \*\*" build/xcodebuild.log && grep -q "never finished bootstrapping" build/xcodebuild.log; then
+            echo "::warning::UI-test runner crashed while bootstrapping; retrying once"
+            xcrun simctl shutdown "${{ steps.sim.outputs.udid }}" || true
+            xcrun simctl boot "${{ steps.sim.outputs.udid }}" || true
+            run_tests
+          fi
           grep -E "error:|\*\* TEST|\*\* BUILD" build/xcodebuild.log | tail -40
           grep -q "\*\* TEST SUCCEEDED \*\*" build/xcodebuild.log
       - name: Release archive (unsigned, never uploaded) + SDK check
