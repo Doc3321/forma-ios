@@ -140,12 +140,13 @@ struct OnboardingAnswers: Sendable {
         for d in weekdays { week[d] = .object(["available": .bool(true), "earliest": .string("07:00"), "latest": .string("21:00"), "maxMinutes": .number(60)]) }
         func mix(_ s: Double, _ p: Double) -> JSONValue { .object(["sessions": .number(s), "priority": .number(p)]) }
         return [
-            "primary_goal": .string("basketball_performance"),
+            "primary_goal": .string("general_fitness"),
             "goal_stack": .array([]),
             "race_target": .object(["distanceKm": .null, "date": .null, "targetSeconds": .null]),
-            "sport_mix": .object(["basketball": mix(3, 1), "strength": mix(2, 2), "run": mix(2, 2), "ride": mix(0, 3), "mobility": mix(2, 3)]),
+            // New athletes start from nothing chosen (the owner keeps his saved mix); priorities keep the usual order.
+            "sport_mix": .object(["basketball": mix(0, 1), "strength": mix(0, 2), "run": mix(0, 2), "ride": mix(0, 3), "mobility": mix(0, 3)]),
             "experience": .object(["basketball": .string("intermediate"), "run": .string("intermediate"), "strength": .string("intermediate"), "ride": .string("intermediate")]),
-            "current_fitness": .object(["source": .string("garmin"), "raceDistanceKm": .null, "raceSeconds": .null, "weeklyKm": .null, "longestRunKm": .null]),
+            "current_fitness": .object(["source": .string("none"), "raceDistanceKm": .null, "raceSeconds": .null, "weeklyKm": .null, "longestRunKm": .null]),
             "available_days": .object(week),
             "preferred_time": .string("morning"),
             "team_games": .array([]),
@@ -154,14 +155,14 @@ struct OnboardingAnswers: Sendable {
             "rest_day": .string("auto"),
             "injury_flags": .array([]),
             "training_location": .string("gym"),
-            "equipment": .array([.string("full_gym"), .string("hoop")]),
+            "equipment": .array([]),
             "strength_focus": .string("athletic_performance"),
             "strength_prefs": .array([.string("free_weights"), .string("plyometrics")]),
             "hoops_focus": .array([.string("shooting"), .string("athleticism")]),
             "coach_tone": .string("direct"),
             "intensity_preference": .string("standard"),
             "units": .string("metric"),
-            "watch": .string("garmin"),
+            "watch": .string("none"),
             "morning_brief": .bool(true),
             "pre_session_reminder": .string("30"),
             "weekly_review_day": .string("sun"),
@@ -200,7 +201,22 @@ struct OnboardingAnswers: Sendable {
         let r = v["race_target"]
         return (r?["distanceKm"]?.number, r?["date"]?.string, r?["targetSeconds"]?.intValue)
     }
-    var fitnessSource: String { v["current_fitness"]?["source"]?.string ?? "garmin" }
+    var fitnessSource: String { v["current_fitness"]?["source"]?.string ?? "none" }
+
+    /// The lead sport: the priority-1 sport if it has sessions, else the chosen sport with the most sessions (nil: none chosen).
+    var leadSport: String? {
+        let chosen = Self.sports.filter { sessions($0) > 0 }
+        if let p1 = chosen.first(where: { v["sport_mix"]?[$0]?["priority"]?.intValue == 1 }) { return p1 }
+        return chosen.max { sessions($0) < sessions($1) }
+    }
+
+    /// Makes `s` the lead (priority 1); mobility and cycling go back to 3, the rest to 2.
+    mutating func setLead(_ s: String) {
+        for k in Self.sports {
+            let p: Double = k == s ? 1 : (k == "mobility" || k == "ride") ? 3 : 2
+            setIn("sport_mix", [k, "priority"], .number(p))
+        }
+    }
     func string(_ k: String) -> String { v[k]?.string ?? "" }
     func list(_ k: String) -> [String] { (v[k]?.array ?? []).compactMap(\.string) }
 
@@ -228,17 +244,9 @@ struct OnboardingAnswers: Sendable {
     var splitUpper: Int { v["strength_split"]?["upper"]?.intValue ?? 2 }
     var splitLower: Int { v["strength_split"]?["lower"]?.intValue ?? 2 }
 
-    /// Automatic split: upper at least 2 (your routines), legs 1–2; the server plans the same count.
-    var autoStrengthSessions: Int { max(2, splitUpper) + min(2, max(1, splitLower)) }
-
-    /// Upper/lower split: strength sessions per week = upper + lower, so `sport_mix` follows the split. Automatic: the count is
-    /// derived from the split too (0, no strength chosen, stays 0).
+    /// Upper/lower split: strength sessions per week = upper + lower, so `sport_mix` follows the split. Automatic: the count
+    /// the athlete chose on the sports step is kept as is (the server plans exactly that many).
     mutating func syncStrengthToSplit() {
-        if split == "auto" {
-            guard sessions("strength") > 0 else { return }
-            setIn("sport_mix", ["strength", "sessions"], .number(Double(autoStrengthSessions)))
-            return
-        }
         guard split == "upper_lower" else { return }
         setIn("sport_mix", ["strength", "sessions"], .number(Double(splitUpper + splitLower)))
     }
@@ -252,11 +260,7 @@ struct OnboardingAnswers: Sendable {
     /// Strength sessions changed on the sports step: an upper/lower split is re-divided to match (or goes back to automatic at 0).
     mutating func setStrengthSessions(_ n: Int) {
         setIn("sport_mix", ["strength", "sessions"], .number(Double(n)))
-        if split == "auto" {
-            // Automatic: the stepper only turns strength on or off; the count follows the split.
-            if n > 0 { setIn("sport_mix", ["strength", "sessions"], .number(Double(autoStrengthSessions))) }
-            return
-        }
+        // Automatic: the stepper count is the count (set above).
         guard split == "upper_lower" else { return }
         if n <= 0 { setIn("strength_split", ["split"], .string("auto")); return }
         let upper = min(4, n - n / 2), lower = min(4, n / 2)
@@ -269,6 +273,8 @@ struct OnboardingAnswers: Sendable {
     var settings: [String: JSONValue] {
         var copy = self
         copy.syncStrengthToSplit()
+        // The lead sport must be one that's in the plan (e.g. a runner with no basketball leads with running).
+        if let lead = copy.leadSport, copy.v["sport_mix"]?[lead]?["priority"]?.intValue != 1 { copy.setLead(lead) }
         var out = copy.v
         if !goalStack.contains("race") { out["race_target"] = .object(["distanceKm": .null, "date": .null, "targetSeconds": .null]) }
         if let first = goalStack.first { out["primary_goal"] = .string(first == "jump_higher" ? "jump_higher" : first) }
@@ -385,11 +391,26 @@ final class CoachOnboardingModel {
             case .hoops: a.sessions("basketball") > 0 || a.goalStack.contains("basketball_performance")
             case .gym: a.sessions("strength") > 0 || a.goalStack.contains { ["strength", "jump_higher", "body_comp"].contains($0) }
             case .fitness: a.sessions("run") > 0 || a.goalStack.contains("race")
+            case .longDay: a.sessions("run") > 0 || a.sessions("ride") > 0 || a.goalStack.contains("race")
+            case .experience: ["basketball", "run", "strength", "ride"].contains { a.sessions($0) > 0 }
             default: true
             }
         }
     }
     var index: Int { steps.firstIndex(of: step) ?? 0 }
+
+    /// Watch data was found (Garmin is owner-only; friends usually have none).
+    var hasFoundData: Bool {
+        guard let f = found else { return false }
+        return f.garminConnected || f.activities90 > 0 || f.wellnessDays > 0 || !f.recentRuns.isEmpty || f.weeklyRunKm != nil || f.vdot != nil
+    }
+    /// Team games are in the plan (weekly slots or dated games), so game-day wording applies.
+    var hasTeamGames: Bool { !(a.v["team_games"]?.array ?? []).isEmpty || !games.isEmpty }
+    /// "Start" needs something to start: sessions chosen and at least one in the previewed week.
+    var previewHasSessions: Bool {
+        guard a.totalSessions > 0, let p = preview else { return false }
+        return p.week.days.contains { !$0.sessions.isEmpty }
+    }
 
     /// Why Continue is disabled (nil = can continue).
     var blocker: String? {
@@ -403,8 +424,12 @@ final class CoachOnboardingModel {
             return nil
         case .sports:
             let t = a.totalSessions
-            return t == 0 ? L("Add at least one session", "צריך לפחות אימון אחד")
-                : t > 14 ? L("14 sessions a week is the most the coach plans", "14 אימונים בשבוע זה המקסימום שהמאמן מתכנן") : nil
+            if t == 0 { return L("Add at least one session", "צריך לפחות אימון אחד") }
+            if t > 14 { return L("14 sessions a week is the most the coach plans", "14 אימונים בשבוע זה המקסימום שהמאמן מתכנן") }
+            if a.goalStack.contains("race"), a.sessions("run") == 0 {
+                return L("Your goal is a race — add at least one run a week", "המטרה היא תחרות ריצה — צריך להוסיף לפחות ריצה אחת בשבוע")
+            }
+            return nil
         case .fitness:
             if !a.runTargetsOk(today: today) {
                 return L("Check your running targets: each needs a distance and a realistic time", "כדאי לבדוק את יעדי הריצה: לכל יעד צריך מרחק וזמן הגיוני")
@@ -468,6 +493,7 @@ final class CoachOnboardingModel {
             if f.vdot != nil { a.setIn("current_fitness", ["source"], .string("garmin")); prefilled.insert("current_fitness") }
             else if f.weeklyRunKm != nil { a.setIn("current_fitness", ["source"], .string("weekly")); prefilled.insert("current_fitness") }
         }
+        if !touched.contains("watch"), f.garminConnected { a.set("watch", .string("garmin")) }
         if !touched.contains("sport_mix"), let r = f.runsPerWeek {
             a.setIn("sport_mix", ["run", "sessions"], .number(Double(max(1, min(6, Int((r + 0.4).rounded()))))))
             prefilled.insert("sport_mix")
@@ -524,7 +550,11 @@ final class CoachOnboardingModel {
             let r = try await CoachAPI.commitOnboarding(values, weekStart: preview?.week.start, games: gamesToSend)
             let applied = r.plan?.proposal?.state == "Accepted"
             let replaced = r.plan?.replaced?.count ?? 0
-            if replaced > 0 {
+            if let pe = r.plan?.planError {
+                // Saved, but the planner couldn't build week 1 (e.g. week_empty): say why instead of "waiting for your OK".
+                Toaster.shared.show(L("Your answers are saved, but week 1 couldn't be planned: \(pe.message)",
+                                      "התשובות נשמרו, אבל לא הצלחנו לתכנן את שבוע 1: \(pe.message)"), error: true)
+            } else if replaced > 0 {
                 Toaster.shared.show(L("Saved. \(replaced) upcoming week(s) were re-planned; you can undo each for 10 minutes from the plan.",
                                       "נשמר. \(replaced) שבועות קרובים תוכננו מחדש; אפשר לבטל כל אחד במשך 10 דקות מהתוכנית."))
             } else {
@@ -650,13 +680,13 @@ struct CoachOnboardingView: View {
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.glassProminent).tint(CoachStyle.accent).controlSize(.large)
-                    .disabled(model.preview == nil || model.previewing || model.committing)
+                    .disabled(model.preview == nil || model.previewing || model.committing || !model.previewHasSessions)
                 }
             } else {
                 if let b = model.blocker { Text(b).font(.footnote).foregroundStyle(.secondary) }
                 Button { model.next() } label: {
                     Text(model.step == .welcome ? (model.resumed ? L("Continue setup", "להמשיך בהגדרה") : L("Let's go", "יאללה"))
-                         : model.step == .found ? L("Looks right", "נראה נכון") : L("Continue", "המשך"))
+                         : model.step == .found && model.hasFoundData ? L("Looks right", "נראה נכון") : L("Continue", "המשך"))
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glassProminent).tint(CoachStyle.accent).controlSize(.large)
@@ -868,9 +898,7 @@ private struct OBWelcome: View {
             ZStack {
                 LinearGradient(colors: [CoachStyle.accent, Color(light: 0x7d5ff0, dark: 0x8e74ff), Theme.hoops], startPoint: .topLeading, endPoint: .bottomTrailing)
                 HStack(spacing: 28) {
-                    Image(systemName: "dumbbell.fill")
-                    Image(systemName: "figure.run")
-                    Image(systemName: "basketball.fill")
+                    ForEach(icons, id: \.self) { s in Image(systemName: CoachSport.symbol(s)) }
                 }
                 .font(.system(size: 44, weight: .semibold))
                 .foregroundStyle(.white)
@@ -883,18 +911,29 @@ private struct OBWelcome: View {
             .accessibilityHidden(true)
 
             let name = (Session.shared.me?.displayName ?? "").split(separator: " ").first.map(String.init) ?? ""
+            let hello = name.isEmpty ? L("Let's build your coach.", "בואו נבנה לכם מאמן.")
+                : L("Hey \(name), let's build your coach.", "היי \(name), בואו נבנה לכם מאמן.")
             OBHeader(kicker: L("Coach setup · about 4 minutes", "הגדרת מאמן · בערך 4 דקות"),
-                     title: redo ? L("Redo your coach setup", "הגדרת המאמן מחדש") : L("Hey \(name), let's build your coach.", "היי \(name), בוא נבנה לך מאמן."),
+                     title: redo ? L("Redo your coach setup", "הגדרת המאמן מחדש") : hello,
                      subtitle: redo ? L("Your current answers are filled in. Change what's different and the coach re-plans.", "התשובות הנוכחיות ממולאות. משנים מה שהשתנה, והמאמן מתכנן מחדש.")
-                        : L("A few questions, then the coach drafts your first week across basketball, running and strength — around your games.",
-                            "כמה שאלות, ואז המאמן משרטט את השבוע הראשון שלך — כדורסל, ריצה וכוח — סביב המשחקים שלך."))
+                        : L("A coach that plans your whole week around your life, your sports and how recovered you are. A few questions, then you see your first week.",
+                            "מאמן שמתכנן את כל השבוע סביב החיים שלכם, הענפים שלכם ומידת ההתאוששות. כמה שאלות, ואז רואים את השבוע הראשון."))
             VStack(spacing: 10) {
-                point("sparkles", L("Reads your Garmin so you don't have to type what it already knows", "קורא את ה-Garmin שלך כדי שלא תצטרך להקליד מה שהוא כבר יודע"))
-                point("lock.fill", L("Game days are locked — nothing hard the day before", "ימי משחק נעולים — שום דבר קשה יום לפני"))
+                if model.hasFoundData {
+                    point("sparkles", L("Uses your watch data so you don't have to type what it already knows", "משתמש בנתוני השעון שלכם כדי שלא תצטרכו להקליד מה שהוא כבר יודע"))
+                } else {
+                    point("sparkles", L("Any sports, any level — running, strength, cycling, mobility and more", "כל ענף, כל רמה — ריצה, כוח, רכיבה, מוביליטי ועוד"))
+                }
+                point("calendar", L("Built around your days — busy days and fixed commitments stay put", "בנוי סביב הימים שלכם — ימים עמוסים והתחייבויות קבועות נשארים במקום"))
                 point("eye", L("You see the whole plan before anything is saved", "רואים את כל התוכנית לפני שמשהו נשמר"))
             }
-            if model.resumed { Text(L("Picked up where you left off", "ממשיכים מאיפה שעצרת")).font(.subheadline.weight(.medium)).foregroundStyle(CoachStyle.accent).padding(.top, 12) }
+            if model.resumed { Text(L("Picked up where you left off", "ממשיכים מאיפה שעצרתם")).font(.subheadline.weight(.medium)).foregroundStyle(CoachStyle.accent).padding(.top, 12) }
         }
+    }
+    /// The sports already in the plan (a redo / resumed draft), else a generic multisport set.
+    private var icons: [String] {
+        let chosen = OnboardingAnswers.sports.filter { model.a.sessions($0) > 0 }
+        return Array((chosen.isEmpty ? ["run", "strength", "ride", "mobility"] : chosen).prefix(4))
     }
     private func point(_ symbol: String, _ text: String) -> some View {
         HStack(spacing: 14) {
@@ -914,7 +953,7 @@ private struct OBFound: View {
         let imperial = model.a.string("units") == "imperial"
         let dist: (Double) -> String = { km in (imperial ? km / 1.609344 : km).clean }
         let unit = imperial ? L("mi", "מייל") : L("km", "ק״מ")
-        if let f = model.found, f.garminConnected || f.activities90 > 0 || f.wellnessDays > 0 {
+        if let f = model.found, model.hasFoundData {
             VStack(alignment: .leading, spacing: 0) {
                 OBHeader(kicker: L("\(f.wellnessDays) days of data · \(f.activities90) activities", "\(f.wellnessDays) ימים של נתונים · \(f.activities90) פעילויות"),
                          title: L("Here's what we found", "זה מה שמצאנו"),
@@ -955,7 +994,7 @@ private struct OBFound: View {
                     .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 18, style: .continuous))
                 }
                 if !f.basketballSlots.isEmpty {
-                    OBLabel(text: L("You play basketball on", "אתה משחק כדורסל ב"))
+                    OBLabel(text: L("You play basketball on", "אתם משחקים כדורסל ב"))
                     FlowRow(f.basketballSlots.map { "\(CoachWeekdays.short($0.weekday)) ~\($0.time) · \($0.count)×" }, symbol: "basketball.fill", tint: Theme.hoops)
                 }
                 let sets = setsLines(f, dist: dist, unit: unit)
@@ -967,9 +1006,11 @@ private struct OBFound: View {
                         }
                     }
                 }
-                if !f.missing.isEmpty {
+                // Garmin is owner-only: "Garmin isn't connected" is noise for everyone else.
+                let missing = f.missing.filter { $0 != "garmin" || f.garminConnected }
+                if !missing.isEmpty {
                     OBLabel(text: L("Not in your data", "לא נמצא בנתונים"))
-                    FlowRow(f.missing.map(missingText), symbol: "exclamationmark.circle", tint: .secondary)
+                    FlowRow(missing.map(missingText), symbol: "exclamationmark.circle", tint: .secondary)
                 }
                 let offTitle = Text(L("Some of this is off?", "משהו פה לא מדויק?")).fontWeight(.semibold).foregroundStyle(.primary)
                 let offHint = Text(L("No problem — the next screens let you set it yourself.", "אין בעיה — במסכים הבאים אפשר לקבוע בעצמך."))
@@ -977,18 +1018,17 @@ private struct OBFound: View {
                     .font(.subheadline).foregroundStyle(.secondary).padding(.top, 16)
             }
         } else {
+            // No watch data (most new athletes): nothing to connect here, the next screens ask instead.
             VStack(alignment: .leading) {
-                OBHeader(title: L("No Garmin data yet", "עדיין אין נתוני Garmin"),
-                         subtitle: L("Connect Garmin and the coach sets your paces, heart-rate zones and starting volume from real data. You can still answer by hand.",
-                                     "מחברים Garmin והמאמן קובע קצבים, אזורי דופק ונפח התחלתי מנתונים אמיתיים. אפשר גם לענות ידנית."))
-                VStack(spacing: 18) {
-                    Image(systemName: "applewatch").font(.system(size: 36)).foregroundStyle(.secondary)
-                        .frame(width: 64, height: 64).background(Color(.tertiarySystemFill), in: .rect(cornerRadius: 20, style: .continuous))
-                    NavigationLink { GarminConnectView() } label: {
-                        Text(L("Connect Garmin", "חיבור Garmin")).font(.headline).padding(.horizontal, 8)
-                    }
-                    .buttonStyle(.glassProminent).tint(CoachStyle.accent).controlSize(.large)
-                    .accessibilityIdentifier("onboarding.connectGarmin")
+                OBHeader(title: L("No watch data yet — that's fine", "עדיין אין נתוני שעון — זה בסדר"),
+                         subtitle: L("You'll tell us what we need in a few taps. The coach starts gently and learns from the sessions you log.",
+                                     "תספרו לנו מה שצריך בכמה לחיצות. המאמן מתחיל בעדינות ולומד מהאימונים שתתעדו."))
+                VStack(spacing: 12) {
+                    Image(systemName: "hand.tap.fill").font(.system(size: 36)).foregroundStyle(CoachStyle.accent)
+                        .frame(width: 64, height: 64).background(CoachStyle.accent.opacity(0.12), in: .rect(cornerRadius: 20, style: .continuous))
+                        .accessibilityHidden(true)
+                    Text(L("Sports, days, goals — about 3 minutes", "ענפים, ימים, מטרות — בערך 3 דקות"))
+                        .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity).padding(.vertical, 36)
                 .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 28, style: .continuous))
@@ -1066,7 +1106,7 @@ private struct OBGoals: View {
     var model: CoachOnboardingModel
     var body: some View {
         VStack(spacing: 10) {
-            OBHeader(title: L("What are you training for?", "לקראת מה אתה מתאמן?"),
+            OBHeader(title: L("What are you training for?", "לקראת מה אתם מתאמנים?"),
                      subtitle: L("Pick one or more, in order of priority — the first leads the plan.", "אפשר לבחור כמה, לפי סדר עדיפות — הראשונה מובילה את התוכנית."))
             ForEach(OnboardingAnswers.goals, id: \.self) { g in
                 let at = model.a.goalStack.firstIndex(of: g)
@@ -1085,7 +1125,7 @@ private struct OBGoals: View {
     private func info(_ g: String) -> (String, String, String, Color) {
         switch g {
         case "race": (L("A race", "תחרות ריצה"), L("5K to marathon, with a date and a target time", "מ-5 ק״מ עד מרתון, עם תאריך וזמן יעד"), "medal.fill", Theme.run)
-        case "basketball_performance": (L("Basketball season", "עונת כדורסל"), L("Stay sharp and fresh for game days", "חד ורענן לימי המשחק"), "basketball.fill", Theme.hoops)
+        case "basketball_performance": (L("Basketball season", "עונת כדורסל"), L("Stay sharp and fresh for game days", "חדים ורעננים לימי המשחק"), "basketball.fill", Theme.hoops)
         case "jump_higher": (L("Jump higher", "לקפוץ גבוה יותר"), L("Power, plyos and strength for your vertical", "כוח מתפרץ, פליומטריקה וכוח לניתור"), "arrow.up.to.line", .purple)
         case "general_fitness": (L("Get fitter", "להיות בכושר"), L("More engine, better recovery", "יותר סיבולת, התאוששות טובה יותר"), "heart.fill", .green)
         case "body_comp": (L("Lose fat", "לרדת בשומן"), L("Steady load with strength to keep muscle", "עומס יציב וכוח כדי לשמור על שריר"), "flame.fill", .pink)
@@ -1103,7 +1143,7 @@ private struct OBRace: View {
         let custom = r.km.map { km in !OnboardingAnswers.raceDistances.contains { abs($0 - km) < 0.001 } } ?? false
         let weeks = r.date.flatMap { OBMath.weeksBetween(model.today, $0) }
         VStack(alignment: .leading, spacing: 0) {
-            OBHeader(title: L("Tell us about the race", "ספר לנו על התחרות"))
+            OBHeader(title: L("Tell us about the race", "ספרו לנו על התחרות"))
             OBLabel(text: L("Distance", "מרחק"))
             OBFlow {
                 ForEach(OnboardingAnswers.raceDistances, id: \.self) { d in
@@ -1171,8 +1211,8 @@ private struct OBRace: View {
                     Button {
                         model.a.setIn("race_target", ["targetSeconds"], .number((hint / 5).rounded() * 5))
                     } label: {
-                        Label(L("From your 5K, about \(fmtDuration(Int(hint.rounded()))) is realistic now.",
-                                "לפי ה-5 ק״מ שלך, בערך \(fmtDuration(Int(hint.rounded()))) ריאלי עכשיו."), systemImage: "sparkles")
+                        Label(L("From your recent \(distanceName(vd)), about \(fmtDuration(Int(hint.rounded()))) is realistic now.",
+                                "לפי ה-\(distanceName(vd)) האחרון שלכם, בערך \(fmtDuration(Int(hint.rounded()))) ריאלי עכשיו."), systemImage: "sparkles")
                             .font(.footnote.weight(.semibold))
                     }
                     .buttonStyle(.bordered).buttonBorderShape(.capsule).tint(CoachStyle.accent)
@@ -1189,11 +1229,14 @@ private struct OBRace: View {
 
 private struct OBSports: View {
     var model: CoachOnboardingModel
-    static let leads = ["basketball", "run", "strength"]
     var body: some View {
-        let lead = Self.leads.first { model.a.v["sport_mix"]?[$0]?["priority"]?.intValue == 1 } ?? "basketball"
+        let lead = model.a.leadSport
+        // Any chosen sport can lead (running, cycling, mobility…), not just basketball.
+        let leads = OnboardingAnswers.sports.filter { model.a.sessions($0) > 0 }
         VStack(alignment: .leading, spacing: 10) {
-            OBHeader(title: L("How many sessions a week?", "כמה אימונים בשבוע?"), subtitle: L("Per sport. Games and team practice count as basketball.", "לכל ענף. משחקים ואימוני קבוצה נספרים ככדורסל."))
+            OBHeader(title: L("How many sessions a week?", "כמה אימונים בשבוע?"),
+                     subtitle: model.a.sessions("basketball") > 0 ? L("Per sport. Games and team practice count as basketball.", "לכל ענף. משחקים ואימוני קבוצה נספרים ככדורסל.")
+                        : L("Per sport. Pick only what you actually do.", "לכל ענף. בוחרים רק מה שבאמת עושים."))
             ForEach(OnboardingAnswers.sports, id: \.self) { s in
                 let n = model.a.sessions(s)
                 HStack(spacing: 14) {
@@ -1225,21 +1268,18 @@ private struct OBSports: View {
             HStack(alignment: .firstTextBaseline) {
                 Text(L("\(model.a.totalSessions) sessions a week", "\(model.a.totalSessions) אימונים בשבוע")).font(.headline)
                 Spacer(minLength: 8)
-                Text(L("Most athletes in season do 5–9.", "רוב הספורטאים בעונה עושים 5–9.")).font(.footnote).foregroundStyle(.secondary)
+                Text(L("Most people do 3–6 sessions a week. Start lower — you can add later.", "רוב האנשים עושים 3–6 אימונים בשבוע. עדיף להתחיל נמוך — אפשר להוסיף אחר כך."))
+                    .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
             }
             .padding(.top, 6)
-            OBLabel(text: L("Lead sport", "ענף מוביל"), hint: L("When a day is tight, the lead sport keeps its slot.", "כשיום עמוס, הענף המוביל שומר על המקום שלו."))
-            OBFlow {
-                ForEach(Self.leads, id: \.self) { s in
-                    OBChip(title: sportName(s), selected: lead == s, tint: sportColor(s)) { setLead(s) }
+            if leads.count > 1 {
+                OBLabel(text: L("Lead sport", "ענף מוביל"), hint: L("When a day is tight, the lead sport keeps its slot.", "כשיום עמוס, הענף המוביל שומר על המקום שלו."))
+                OBFlow {
+                    ForEach(leads, id: \.self) { s in
+                        OBChip(title: sportName(s), selected: lead == s, tint: sportColor(s)) { model.a.setLead(s) }
+                    }
                 }
             }
-        }
-    }
-    private func setLead(_ s: String) {
-        for k in OnboardingAnswers.sports {
-            let p: Double = k == s ? 1 : (k == "mobility" || k == "ride") ? 3 : 2
-            model.a.setIn("sport_mix", [k, "priority"], .number(p))
         }
     }
 }
@@ -1247,10 +1287,10 @@ private struct OBSports: View {
 private struct OBExperience: View {
     var model: CoachOnboardingModel
     var body: some View {
-        let withSessions = ["basketball", "run", "strength"].filter { model.a.sessions($0) > 0 }
-        let shown = withSessions.isEmpty ? ["basketball", "run", "strength"] : withSessions
+        // Only the sports in the plan (the step is hidden when none of these has sessions).
+        let shown = ["basketball", "run", "strength", "ride"].filter { model.a.sessions($0) > 0 }
         VStack(alignment: .leading, spacing: 8) {
-            OBHeader(title: L("Where are you at?", "איפה אתה עומד?"),
+            OBHeader(title: L("Where are you at?", "איפה אתם עומדים?"),
                      subtitle: L("Pick what's true today, not your best year. You can change it later.", "מה שנכון היום, לא השנה הכי טובה שלך. אפשר לשנות אחר כך."))
             ForEach(shown, id: \.self) { s in
                 OBLabel(text: sportName(s))
@@ -1272,15 +1312,18 @@ private struct OBExperience: View {
     }
     private func levelTitle(_ s: String, _ l: String) -> (String, String) {
         switch (s, l) {
-        case ("basketball", "beginner"): (L("Getting into it", "בהתחלה"), L("Pickup games, still learning the moves", "משחקים שכונתיים, עדיין לומד את התנועות"))
-        case ("basketball", "intermediate"): (L("Regular player", "משחק באופן קבוע"), L("League or team games most weeks, solid fundamentals", "משחקי ליגה או קבוצה רוב השבועות, יסודות טובים"))
+        case ("basketball", "beginner"): (L("Getting into it", "בהתחלה"), L("Pickup games, still learning the moves", "משחקים שכונתיים, עדיין לומדים את התנועות"))
+        case ("basketball", "intermediate"): (L("Regular player", "משחקים באופן קבוע"), L("League or team games most weeks, solid fundamentals", "משחקי ליגה או קבוצה רוב השבועות, יסודות טובים"))
         case ("basketball", _): (L("Competitive", "תחרותי"), L("Organised team, 2+ games a week, years of play", "קבוצה מאורגנת, 2+ משחקים בשבוע, שנים של משחק"))
-        case ("run", "beginner"): (L("New to running", "חדש בריצה"), L("You can run 5 km without stopping, under an hour", "רץ 5 ק״מ בלי לעצור, בפחות משעה"))
-        case ("run", "intermediate"): (L("Runs regularly", "רץ באופן קבוע"), L("5 km+ most weeks, no structured plan", "5 ק״מ ומעלה רוב השבועות, בלי תוכנית מסודרת"))
-        case ("run", _): (L("Trains with structure", "מתאמן עם מבנה"), L("10 km+ comfortably, intervals and tempo runs", "10 ק״מ בנוחות, אינטרוולים וריצות טמפו"))
-        case (_, "beginner"): (L("New to lifting", "חדש בהרמות"), L("Less than 6 months, learning the main lifts", "פחות מחצי שנה, לומד את התרגילים המרכזיים"))
-        case (_, "intermediate"): (L("Lifts consistently", "מרים בעקביות"), L("1–3 years, comfortable squatting and hinging", "1–3 שנים, סקוואט ודדליפט בנוחות"))
-        default: (L("Experienced lifter", "מרים מנוסה"), L("3+ years, follows programs, knows RIR", "3+ שנים, עובד לפי תוכניות, מכיר RIR"))
+        case ("run", "beginner"): (L("New to running", "חדשים בריצה"), L("You can run 5 km without stopping, under an hour", "רצים 5 ק״מ בלי לעצור, בפחות משעה"))
+        case ("run", "intermediate"): (L("Runs regularly", "רצים באופן קבוע"), L("5 km+ most weeks, no structured plan", "5 ק״מ ומעלה רוב השבועות, בלי תוכנית מסודרת"))
+        case ("run", _): (L("Trains with structure", "מתאמנים עם מבנה"), L("10 km+ comfortably, intervals and tempo runs", "10 ק״מ בנוחות, אינטרוולים וריצות טמפו"))
+        case ("ride", "beginner"): (L("New to cycling", "חדשים ברכיבה"), L("Rides up to an hour, mostly easy", "רכיבות של עד שעה, בעיקר קלות"))
+        case ("ride", "intermediate"): (L("Rides regularly", "רוכבים באופן קבוע"), L("1–2 hour rides most weeks", "רכיבות של 1–2 שעות רוב השבועות"))
+        case ("ride", _): (L("Trains with structure", "מתאמנים עם מבנה"), L("Long rides and intervals, maybe events or races", "רכיבות ארוכות ואינטרוולים, אולי גם אירועים או תחרויות"))
+        case (_, "beginner"): (L("New to lifting", "חדשים בהרמות"), L("Less than 6 months, learning the main lifts", "פחות מחצי שנה, לומדים את התרגילים המרכזיים"))
+        case (_, "intermediate"): (L("Lifts consistently", "מרימים בעקביות"), L("1–3 years, comfortable squatting and hinging", "1–3 שנים, סקוואט ודדליפט בנוחות"))
+        default: (L("Experienced lifter", "מרימים מנוסים"), L("3+ years, follows programs, knows RIR", "3+ שנים, עובדים לפי תוכניות, מכירים RIR"))
         }
     }
 }
@@ -1291,11 +1334,16 @@ private struct OBFitness: View {
         let f = model.a.v["current_fitness"]
         let source = model.a.fitnessSource
         VStack(alignment: .leading, spacing: 10) {
-            OBHeader(title: L("How fit are you right now?", "כמה אתה בכושר עכשיו?"), subtitle: L("This sets your paces and where your running volume starts.", "זה קובע את הקצבים ומאיפה נפח הריצה מתחיל."))
-            card("garmin", "applewatch", CoachStyle.accent, L("Estimate from my Garmin", "הערכה מה-Garmin שלי"), L("Uses your recent runs and VO2max", "לפי הריצות האחרונות וה-VO2max"))
+            OBHeader(title: L("How fit are you right now?", "כמה אתם בכושר עכשיו?"), subtitle: L("This sets your paces and where your running volume starts.", "זה קובע את הקצבים ומאיפה נפח הריצה מתחיל."))
+            // The "from my data" estimate only makes sense with watch data (Garmin is owner-only); kept if it's the saved choice.
+            if model.hasFoundData || source == "garmin" {
+                card("garmin", "applewatch", CoachStyle.accent,
+                     model.found?.garminConnected == true ? L("Estimate from my Garmin", "הערכה מה-Garmin שלי") : L("Estimate from my watch data", "הערכה מנתוני השעון שלי"),
+                     L("Uses your recent runs and VO2max", "לפי הריצות האחרונות וה-VO2max"))
+            }
             card("race", "stopwatch", Theme.run, L("A recent race or time trial", "תחרות או מבחן זמן אחרון"), L("The most accurate way to set paces", "הדרך הכי מדויקת לקבוע קצבים"))
             card("weekly", "point.topleft.down.to.point.bottomright.curvepath", .green, L("Tell you my weekly distance", "להגיד את הנפח השבועי"), L("No race? This sets the starting volume", "בלי תחרות? זה קובע את הנפח ההתחלתי"))
-            card("none", "figure.walk", .gray, L("I'm starting from zero", "מתחיל מאפס"), L("Easy, time-based start; paces come later", "התחלה קלה לפי זמן; הקצבים יגיעו אחר כך"))
+            card("none", "figure.walk", .gray, L("I'm starting from zero", "מתחילים מאפס"), L("Easy, time-based start; paces come later", "התחלה קלה לפי זמן; הקצבים יגיעו אחר כך"))
             if source == "race" {
                 VStack(alignment: .leading, spacing: 0) {
                     OBLabel(text: L("Distance", "מרחק"))
@@ -1334,7 +1382,7 @@ private struct OBFitness: View {
                 VStack(alignment: .leading, spacing: 18) {
                     slider(L("Weekly distance", "נפח שבועי"), "weeklyKm", 0...100)
                     slider(L("Longest run lately", "הריצה הארוכה לאחרונה"), "longestRunKm", 0...42)
-                    if model.prefilled.contains("current_fitness") { OBFromGarmin() }
+                    if model.prefilled.contains("current_fitness") { OBFromGarmin(garmin: model.found?.garminConnected == true) }
                 }
                 .obCard(22)
             }
@@ -1371,8 +1419,8 @@ private struct OBFitness: View {
                         .padding(.horizontal, 10).padding(.vertical, 5).background(CoachStyle.accent.opacity(0.12), in: .capsule)
                         .padding(.top, 4)
                 } else {
-                    Text(L("No runs or VO2max in your Garmin data yet, so this can't set paces. Pick another option or add a race.",
-                           "עדיין אין ריצות או VO2max בנתוני ה-Garmin, אז זה לא יכול לקבוע קצבים. אפשר לבחור אפשרות אחרת או להוסיף תחרות."))
+                    Text(L("No runs or VO2max in your watch data yet, so this can't set paces. Pick another option or add a race.",
+                           "עדיין אין ריצות או VO2max בנתוני השעון, אז זה לא יכול לקבוע קצבים. אפשר לבחור אפשרות אחרת או להוסיף תחרות."))
                         .font(.footnote).foregroundStyle(.orange).padding(.top, 4)
                 }
             }
@@ -1396,12 +1444,11 @@ private struct OBRunGoals: View {
     var model: CoachOnboardingModel
     var body: some View {
         let targets = model.a.runTargets
-        let hasSub20 = targets.contains { $0["distanceKm"]?.number == 5 && $0["targetSeconds"]?.intValue == 1199 }
         VStack(alignment: .leading, spacing: 10) {
             OBLabel(text: L("Your running goal", "מטרת הריצה שלך"))
             Toggle(isOn: Binding(get: { model.a.string("run_goal_mode") == "pace" }, set: { model.a.set("run_goal_mode", .string($0 ? "pace" : "auto")) })) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(L("I can already finish this distance; I want a faster time", "אני כבר יכול לסיים את המרחק; אני רוצה זמן מהיר יותר")).font(.headline)
+                    Text(L("I can already finish this distance; I want a faster time", "כבר מסוגלים לסיים את המרחק; רוצים זמן מהיר יותר")).font(.headline)
                     Text(L("The coach adds quality runs for pace instead of building easy volume first.", "המאמן מוסיף ריצות איכות לקצב במקום לבנות קודם נפח קל."))
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
@@ -1415,11 +1462,6 @@ private struct OBRunGoals: View {
             ForEach(Array(targets.enumerated()), id: \.offset) { i, t in targetCard(i, t) }
             if targets.count < CoachRunText.maxTargets {
                 OBFlow {
-                    if !hasSub20 {
-                        OBChip(title: L("5 km sub-20", "5 ק״מ מתחת ל-20 דק׳"), selected: false, tint: Theme.run) {
-                            if let o = CoachRunText.fiveKSub20.objectValue { setTargets(targets + [o]) }
-                        }
-                    }
                     OBChip(title: L("Add a target", "הוספת יעד"), selected: false, tint: Theme.run) {
                         setTargets(targets + [["distanceKm": .number(10), "targetSeconds": .number(3000), "date": .null]])
                     }
@@ -1529,8 +1571,8 @@ private struct OBStrengthSplit: View {
                 Toggle(isOn: Binding(get: { flex }, set: { model.splitTouched = true; model.a.setSplit("lowerFlex", .bool($0)) })) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(L("Legs: 1–2, coach decides", "רגליים: 1–2, המאמן מחליט")).font(.subheadline.weight(.semibold))
-                        Text(L("Keeps 1 leg session when running and basketball already load your legs. Turn off for a fixed number.",
-                               "נשאר אימון רגליים אחד כשהריצה והכדורסל כבר מעמיסים על הרגליים. כבו למספר קבוע.")).font(.footnote).foregroundStyle(.secondary)
+                        Text(L("Keeps 1 leg session when your other sports already load your legs. Turn off for a fixed number.",
+                               "נשאר אימון רגליים אחד כשהענפים האחרים שלכם כבר מעמיסים על הרגליים. כבו למספר קבוע.")).font(.footnote).foregroundStyle(.secondary)
                     }
                 }
                 .tint(Theme.strength)
@@ -1602,11 +1644,11 @@ private struct OBHoops: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             OBHeader(title: L("Your basketball week", "שבוע הכדורסל שלך"), subtitle: L("Fixed days stay fixed. The coach plans around them.", "ימים קבועים נשארים קבועים. המאמן מתכנן סביבם."))
-            OBLabel(text: L("Do you have upcoming games? Add dates", "יש לך משחקים קרובים? הוסף תאריכים"),
+            OBLabel(text: L("Do you have upcoming games? Add dates", "יש משחקים קרובים? הוסיפו תאריכים"),
                     hint: L("Nothing hard or jumpy in the 24 h before. The day after is recovery.", "שום דבר קשה או קפיצות ב-24 השעות שלפני. היום שאחרי — התאוששות."))
             datedGames
             Toggle(isOn: Binding(get: { model.weeklyGames }, set: { model.setWeeklyGames($0) })) {
-                Text(L("I play on the same day every week", "אני משחק באותו יום כל שבוע")).font(.headline)
+                Text(L("I play on the same day every week", "משחקים באותו יום כל שבוע")).font(.headline)
             }
             .tint(Theme.hoops)
             .obCard(20)
@@ -1714,7 +1756,7 @@ private struct OBHoops: View {
                         } label: { Image(systemName: "trash") }
                             .accessibilityLabel(Text(L("Remove", "הסרה")))
                     }
-                    if key == "team_games", model.prefilled.contains("team_games") { OBFromGarmin() }
+                    if key == "team_games", model.prefilled.contains("team_games") { OBFromGarmin(garmin: model.found?.garminConnected == true) }
                 }
                 .padding(12).background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 20, style: .continuous))
             }
@@ -1755,7 +1797,9 @@ private struct OBLongDay: View {
             }
             if !games.isEmpty || !practices.isEmpty { legend(games: !games.isEmpty, practices: !practices.isEmpty) }
             OBLabel(text: L("Rest day", "יום מנוחה"), hint: L("Optional mobility only.", "רק מוביליטי, אם בא לך."))
-            OBCard(selected: rest == "auto", title: L("Let the coach pick", "שהמאמן יבחר"), detail: L("Usually the day after your last game.", "בדרך כלל היום שאחרי המשחק האחרון."),
+            OBCard(selected: rest == "auto", title: L("Let the coach pick", "שהמאמן יבחר"),
+                   detail: model.hasTeamGames ? L("Usually the day after your last game.", "בדרך כלל היום שאחרי המשחק האחרון.")
+                       : L("The day that best fits your week.", "היום שהכי מתאים לשבוע שלכם."),
                    symbol: "sparkles") { model.a.set("rest_day", .string("auto")) }
             OBDays(tint: .gray, isOn: { rest == $0 }, disabled: { games.contains($0) || $0 == long }, marks: marks) { d in
                 model.a.set("rest_day", .string(rest == d ? "auto" : d))
@@ -1999,19 +2043,23 @@ private struct OBGym: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             OBHeader(title: L("Your strength setup", "הסטאפ שלך לכוח"))
-            OBLabel(text: L("Where do you lift?", "איפה אתה מרים?"))
+            OBLabel(text: L("Where do you lift?", "איפה אתם מתאמנים בכוח?"))
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                 ForEach([("gym", "building.2.fill", L("Gym", "חדר כושר")), ("home", "house.fill", L("Home", "בית")),
                          ("both", "dumbbell.fill", L("Both", "גם וגם")), ("none", "bolt.fill", L("Bodyweight anywhere", "משקל גוף בכל מקום"))], id: \.0) { key, symbol, title in
                     OBCard(selected: model.a.string("training_location") == key, title: title, symbol: symbol, tint: Theme.strength) {
                         model.a.set("training_location", .string(key))
                         if key == "gym", !model.a.list("equipment").contains("full_gym") { model.a.toggle("equipment", "full_gym") }
+                        // Home / bodyweight: no gym kit, so the strength plan isn't built around a barbell.
+                        if key == "home" || key == "none" {
+                            for e in ["full_gym", "barbell"] where model.a.list("equipment").contains(e) { model.a.toggle("equipment", e) }
+                        }
                     }
                 }
             }
             OBLabel(text: L("What do you have?", "מה יש לך?"))
             OBFlow {
-                ForEach(Self.equipment, id: \.self) { e in
+                ForEach(shownEquipment, id: \.self) { e in
                     OBChip(title: equipmentName(e), selected: model.a.list("equipment").contains(e), tint: Theme.strength) { model.a.toggle("equipment", e) }
                 }
             }
@@ -2030,6 +2078,17 @@ private struct OBGym: View {
                 }
             }
             OBStrengthSplit(model: model)
+        }
+    }
+    /// "Full gym" only for gym / both; "Hoop access" only with basketball in the plan.
+    private var shownEquipment: [String] {
+        let loc = model.a.string("training_location")
+        return Self.equipment.filter { e in
+            switch e {
+            case "full_gym": loc == "gym" || loc == "both"
+            case "hoop": model.a.sessions("basketball") > 0
+            default: true
+            }
         }
     }
     private func equipmentName(_ e: String) -> String {
@@ -2066,7 +2125,7 @@ private struct OBStyle: View {
         let push = model.a.string("intensity_preference")
         VStack(alignment: .leading, spacing: 10) {
             OBHeader(title: L("How should your coach talk to you?", "איך המאמן ידבר איתך?"))
-            ForEach([("supportive", L("Supportive", "תומך"), L("Solid week. Sleep was short Tuesday, so today's lift is a touch lighter — you'll feel better for it.", "שבוע טוב. ישנת מעט ביום שלישי, אז האימון היום קצת יותר קל — תרגיש את ההבדל.")),
+            ForEach([("supportive", L("Supportive", "תומך"), L("Solid week. Sleep was short Tuesday, so today's lift is a touch lighter — you'll feel better for it.", "שבוע טוב. ישנתם מעט ביום שלישי, אז האימון היום קצת יותר קל — תרגישו את ההבדל.")),
                      ("direct", L("Direct", "ישיר"), L("Lift moved to Thursday: Wednesday's game. 45 min, RIR 2. Go.", "הכוח זז לחמישי: משחק ברביעי. 45 דק׳, RIR 2. קדימה.")),
                      ("data_nerd", L("Data nerd", "חובב נתונים"), L("ACWR 1.18, HRV 6% under baseline. Holding intensity, trimming volume 10%.", "ACWR 1.18, HRV 6% מתחת לבסיס. שומרים על עצימות, מורידים נפח ב-10%.")),
                      ("drill_sergeant", L("Drill sergeant (light)", "סמל (קליל)"), L("No excuses today. Shoes on, 35 easy, and I mean easy.", "בלי תירוצים היום. נעליים, 35 קל, ואני מתכוון קל."))], id: \.0) { key, title, sample in
@@ -2108,7 +2167,7 @@ private struct OBNotify: View {
     var model: CoachOnboardingModel
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            OBHeader(title: L("Stay in the loop", "להישאר מעודכן"))
+            OBHeader(title: L("Stay in the loop", "להישאר בעניינים"))
             Toggle(isOn: Binding(get: { model.a.v["morning_brief"]?.boolValue ?? true }, set: { model.a.set("morning_brief", .bool($0)) })) {
                 HStack(spacing: 14) {
                     Image(systemName: "sun.max.fill").font(.title3).foregroundStyle(.orange)
@@ -2116,7 +2175,7 @@ private struct OBNotify: View {
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(L("Morning brief", "תדריך בוקר")).font(.headline)
-                        Text(L("Readiness and today's session, when you wake.", "מוכנות והאימון של היום, כשאתה קם.")).font(.subheadline).foregroundStyle(.secondary)
+                        Text(L("Readiness and today's session, when you wake.", "מוכנות והאימון של היום, כשאתם קמים.")).font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -2145,8 +2204,10 @@ private struct OBNotify: View {
 // MARK: Small shared pieces for the screens
 
 private struct OBFromGarmin: View {
+    /// Garmin is owner-only: everyone else sees the generic "from your watch data".
+    var garmin = false
     var body: some View {
-        Label(L("From your Garmin", "מה-Garmin שלך"), systemImage: "sparkles")
+        Label(garmin ? L("From your Garmin", "מה-Garmin שלך") : L("From your watch data", "מנתוני השעון שלכם"), systemImage: "sparkles")
             .font(.caption.weight(.semibold)).foregroundStyle(CoachStyle.accent)
             .padding(.horizontal, 8).padding(.vertical, 3)
             .background(CoachStyle.accent.opacity(0.12), in: .capsule)
@@ -2227,7 +2288,7 @@ private struct OBReveal: View {
             }
             .frame(maxWidth: .infinity).padding(.vertical, 60)
         } else {
-            OBBuilding()
+            OBBuilding(games: model.hasTeamGames)
         }
     }
 
@@ -2237,8 +2298,13 @@ private struct OBReveal: View {
         let name = (Session.shared.me?.displayName ?? "").split(separator: " ").first.map(String.init) ?? ""
         let sessions = p.week.days.reduce(0) { $0 + $1.sessions.count }
         let totalWeeks = max(1, p.phases.reduce(0) { $0 + $1.weeks })
+        // Running sections (paces, km) only for runners; zones for running or cycling, and only when there are zones.
+        let running = model.a.sessions("run") > 0 || model.a.goalStack.contains("race")
+        let hasZones = !(p.hrZones?.zones.isEmpty ?? true)
+        let zones: CoachOnboardingPreview.Zones? = (running || model.a.sessions("ride") > 0) && hasZones ? p.hrZones : nil
         VStack(alignment: .leading, spacing: 12) {
-            OBHeader(kicker: L("Your plan", "התוכנית שלך"), title: L("Here's your first week, \(name)", "זה השבוע הראשון שלך, \(name)"),
+            OBHeader(kicker: L("Your plan", "התוכנית שלך"),
+                     title: name.isEmpty ? L("Here's your first week", "זה השבוע הראשון שלך") : L("Here's your first week, \(name)", "זה השבוע הראשון שלך, \(name)"),
                      subtitle: subtitle(p.goal))
             if model.previewing {
                 Label(L("Updating…", "מעדכן…"), systemImage: "arrow.triangle.2.circlepath").font(.subheadline).foregroundStyle(.secondary)
@@ -2280,7 +2346,7 @@ private struct OBReveal: View {
                 .frame(height: 46)
                 .accessibilityElement(children: .combine)
                 HStack {
-                    Label { Text(L("You are here", "אתה כאן")) } icon: { Circle().fill(CoachStyle.accent).frame(width: 8, height: 8) }
+                    Label { Text(L("You are here", "אתם כאן")) } icon: { Circle().fill(CoachStyle.accent).frame(width: 8, height: 8) }
                         .font(.caption.weight(.semibold))
                     Spacer()
                     if let d = p.goal?.date {
@@ -2315,7 +2381,7 @@ private struct OBReveal: View {
                                             Text([s.startTime, s.minutes.map { "\(Int($0))′" }, s.km.map { "\($0.clean) km" }].compactMap { $0 }.joined(separator: " · "))
                                                 .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                                             if s.isOwnerRoutine {
-                                                Text(s.isUnlinkedSlot ? L("Your own upper session · create or pick its routine", "אימון עליון משלך · צור או בחר לו שגרה") : L("Your routine · the coach only schedules it", "השגרה שלך · המאמן רק משבץ"))
+                                                Text(s.isUnlinkedSlot ? L("Your own upper session · create or pick its routine", "אימון עליון משלכם · צרו או בחרו לו שגרה") : L("Your routine · the coach only schedules it", "השגרה שלך · המאמן רק משבץ"))
                                                     .font(.caption2.weight(.semibold)).foregroundStyle(Theme.strength)
                                             }
                                             if let focus = s.legFocus {
@@ -2346,28 +2412,32 @@ private struct OBReveal: View {
             section(L("Weekly load", "עומס שבועי"), "gauge.with.needle", CoachStyle.load) {
                 HStack {
                     stat(p.weeklyLoad.recent.map { L("vs \(Int($0.rounded())) lately", "מול \(Int($0.rounded())) לאחרונה") } ?? L("Load", "עומס"), "\(Int(p.weeklyLoad.planned.rounded()))", .primary)
-                    stat(L("Running", "ריצה"), "\((imperial ? p.startingVolume.runKm / 1.609344 : p.startingVolume.runKm).clean) \(unit)", Theme.run)
+                    if running {
+                        stat(L("Running", "ריצה"), "\((imperial ? p.startingVolume.runKm / 1.609344 : p.startingVolume.runKm).clean) \(unit)", Theme.run)
+                    }
                     stat(L("Total time", "זמן כולל"), "\(p.startingVolume.minutes)′", .primary)
                 }
                 if let r = p.weeklyLoad.rampPct { Text(L("\(r > 0 ? "+" : "")\(r)% vs lately", "\(r > 0 ? "+" : "")\(r)% לעומת לאחרונה")).font(.footnote.weight(.semibold)).foregroundStyle(abs(r) > 15 ? .orange : .green) }
             }
-            section(L("Your paces", "הקצבים שלך"), "stopwatch", Theme.run) {
-                if let pc = p.paces {
-                    if p.goalPaces != nil { Text(L("Current", "נוכחי")).font(.footnote.weight(.semibold)).foregroundStyle(.secondary) }
-                    paceRows(pc, unit: unit, imperial: imperial)
-                    Text(L("From \(paceSource(pc.source)) · VDOT \(pc.vdot.clean)", "לפי \(paceSource(pc.source)) · VDOT \(pc.vdot.clean)")).font(.caption).foregroundStyle(.secondary)
-                } else {
-                    Text(L("No paces yet — log a run or add a race time and the coach sets them.", "עדיין אין קצבים — מתעדים ריצה או מוסיפים זמן תחרות.")).font(.subheadline).foregroundStyle(.secondary)
-                }
-                if let gp = p.goalPaces {
-                    Divider()
-                    Text(L("At your goal", "ביעד שלך")).font(.footnote.weight(.semibold)).foregroundStyle(Theme.run)
-                    paceRows(gp, unit: unit, imperial: imperial)
-                    Text(L("VDOT \(gp.vdot.clean) at the goal", "VDOT \(gp.vdot.clean) ביעד")).font(.caption).foregroundStyle(.secondary)
+            if running {
+                section(L("Your paces", "הקצבים שלך"), "stopwatch", Theme.run) {
+                    if let pc = p.paces {
+                        if p.goalPaces != nil { Text(L("Current", "נוכחי")).font(.footnote.weight(.semibold)).foregroundStyle(.secondary) }
+                        paceRows(pc, unit: unit, imperial: imperial)
+                        Text(L("From \(paceSource(pc.source)) · VDOT \(pc.vdot.clean)", "לפי \(paceSource(pc.source)) · VDOT \(pc.vdot.clean)")).font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Text(L("No paces yet — log a run or add a race time and the coach sets them.", "עדיין אין קצבים — מתעדים ריצה או מוסיפים זמן תחרות.")).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    if let gp = p.goalPaces {
+                        Divider()
+                        Text(L("At your goal", "ביעד שלך")).font(.footnote.weight(.semibold)).foregroundStyle(Theme.run)
+                        paceRows(gp, unit: unit, imperial: imperial)
+                        Text(L("VDOT \(gp.vdot.clean) at the goal", "VDOT \(gp.vdot.clean) ביעד")).font(.caption).foregroundStyle(.secondary)
+                    }
                 }
             }
-            section(L("Heart-rate zones", "אזורי דופק"), "heart.fill", CoachStyle.rhr) {
-                if let z = p.hrZones, !z.zones.isEmpty {
+            if let z = zones {
+                section(L("Heart-rate zones", "אזורי דופק"), "heart.fill", CoachStyle.rhr) {
                     HStack(spacing: 3) {
                         ForEach(z.zones, id: \.self) { zone in
                             VStack(spacing: 0) { Text("Z\(zone.zone)").font(.caption2.weight(.bold)); Text("\(zone.minBpm)–\(zone.maxBpm)").font(.caption2).monospacedDigit() }
@@ -2380,8 +2450,6 @@ private struct OBReveal: View {
                     let rest = z.restingHeartRate.map(String.init) ?? "—"
                     let method = z.method == "reserve" ? L("heart-rate reserve", "רזרבת דופק") : z.method == "max" ? L("% of max", "% מהמרבי") : z.method
                     Text(L("Max \(mx) · rest \(rest) · \(method)", "מרבי \(mx) · מנוחה \(rest) · \(method)")).font(.caption).foregroundStyle(.secondary)
-                } else {
-                    Text(L("No max heart rate in your data yet, so no zones.", "עדיין אין דופק מרבי בנתונים, אז אין אזורים.")).font(.subheadline).foregroundStyle(.secondary)
                 }
             }
             section(L("Why it looks like this", "למה זה נראה ככה"), "list.bullet", CoachStyle.accent) {
@@ -2427,7 +2495,7 @@ private struct OBReveal: View {
                 Text(L("goal \(goal)\(perUnit)", "יעד \(goal) \(imperial ? "למייל" : "לק״מ")")).font(.subheadline).monospacedDigit().foregroundStyle(Theme.run)
             }
             if let cs = t.currentSeconds, cs > 0 {
-                Text(L("You'd run about \(fmtDuration(Int(cs.rounded()))) today", "היום היית רץ בערך \(fmtDuration(Int(cs.rounded())))")).font(.caption).foregroundStyle(.secondary)
+                Text(L("You'd run about \(fmtDuration(Int(cs.rounded()))) today", "היום הייתם רצים בערך \(fmtDuration(Int(cs.rounded())))")).font(.caption).foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2491,10 +2559,10 @@ private struct OBReveal: View {
         switch w.code {
         case "game_lock": return L("Games on \(days) are locked; nothing hard the day before.", "המשחקים ב\(days) נעולים; שום דבר קשה יום לפני.")
         case "practice_lock": return L("Team practice on \(days) stays where it is.", "אימון הקבוצה ב\(days) נשאר במקום.")
-        case "recovery_after_game": return L("The day after a game is an easy spin or light shooting.", "היום שאחרי משחק — רכיבה קלה או קליעה קלה.")
-        case "long_day": return L("Long run on \(CoachWeekdays.short(p["day"]?.string ?? "")), as you chose (\(km("km")) \(unit)).", "ריצה ארוכה ב\(CoachWeekdays.short(p["day"]?.string ?? "")), כמו שבחרת (\(km("km")) \(unit)).")
+        case "recovery_after_game": return L("The day after a game is easy recovery (a light spin, walk or shooting).", "היום שאחרי משחק — התאוששות קלה (רכיבה קלה, הליכה או קליעה).")
+        case "long_day": return L("Long run on \(CoachWeekdays.short(p["day"]?.string ?? "")), as you chose (\(km("km")) \(unit)).", "ריצה ארוכה ב\(CoachWeekdays.short(p["day"]?.string ?? "")), כמו שבחרתם (\(km("km")) \(unit)).")
         case "ramp": return L("Running starts near what you've been doing (\(km("recentKm")) \(unit)/week) and grows at most \(p["cap"]?.intValue ?? 10)% a week.",
-                               "הריצה מתחילה קרוב למה שעשית (\(km("recentKm")) \(unit) בשבוע) ועולה עד \(p["cap"]?.intValue ?? 10)% בשבוע.")
+                               "הריצה מתחילה קרוב למה שעשיתם (\(km("recentKm")) \(unit) בשבוע) ועולה עד \(p["cap"]?.intValue ?? 10)% בשבוע.")
         case "hard_cap": return L("\(p["hardDays"]?.intValue ?? 0) hard days this week; your limit is \(p["max"]?.intValue ?? 0).", "\(p["hardDays"]?.intValue ?? 0) ימים קשים השבוע; המגבלה שלך \(p["max"]?.intValue ?? 0).")
         case "injury": return L("Your \(CoachPainAreas.title(p["area"]?.string ?? "")) is marked as hurting: no plyos or sprints until it settles.", "ה\(CoachPainAreas.title(p["area"]?.string ?? "")) מסומן ככואב: בלי קפיצות וספרינטים עד שזה נרגע.")
         case "deload": return L("Your data shows carried fatigue, so week 1 is a lighter deload week.", "הנתונים מראים עייפות מצטברת, אז שבוע 1 קל.")
@@ -2506,7 +2574,7 @@ private struct OBReveal: View {
         case "dropped": return L("\(p["count"]?.intValue ?? 0) session(s) didn't fit your days without breaking a rule.", "\(p["count"]?.intValue ?? 0) אימונים לא נכנסו בלי לשבור כלל.")
         case "pace_focus":
             let q = p["quality"]?.intValue ?? 2
-            return L("\(q) quality runs because you're training for pace, not completion", "\(q) ריצות איכות כי אתה מתאמן על קצב, לא רק על סיום")
+            return L("\(q) quality runs because you're training for pace, not completion", "\(q) ריצות איכות כי אתם מתאמנים על קצב, לא רק על סיום")
         case "completion_focus": return L("Easy volume first: the goal is to finish the distance", "קודם נפח קל: המטרה היא לסיים את המרחק")
         case "quality_types":
             let types = (p["types"]?.array ?? []).compactMap(\.string).map(CoachRunText.workout).joined(separator: ", ")
@@ -2534,18 +2602,18 @@ private struct OBReveal: View {
             if case .bool(true) = p["blended"] {
                 let vo2 = p["vo2max"]?.number?.clean ?? "–"
                 return L("Set by your \(km("km")) \(unit) in \(time) on \(when) (VDOT \(ev)), moved toward your Garmin VO2max \(vo2): training runs aren't races",
-                         "לפי ה-\(km("km")) \(unit) שרצת ב-\(time) ב-\(when) (VDOT \(ev)), בשקלול ה-VO2max שלך ב-Garmin (\(vo2)): ריצות אימון הן לא תחרות")
+                         "לפי ה-\(km("km")) \(unit) שרצתם ב-\(time) ב-\(when) (VDOT \(ev)), בשקלול ה-VO2max שלכם ב-Garmin (\(vo2)): ריצות אימון הן לא תחרות")
             }
-            return L("Set by your \(km("km")) \(unit) in \(time) on \(when) (VDOT \(ev))", "לפי ה-\(km("km")) \(unit) שרצת ב-\(time) ב-\(when) (VDOT \(ev))")
+            return L("Set by your \(km("km")) \(unit) in \(time) on \(when) (VDOT \(ev))", "לפי ה-\(km("km")) \(unit) שרצתם ב-\(time) ב-\(when) (VDOT \(ev))")
         case "volume_baseline":
             return L("You ran \(km("longestKm")) \(unit) recently, so running starts from \(km("baselineKm")) \(unit) a week (not the \(km("recentKm")) average), up to \(km("budgetKm")) this week",
-                     "רצת לאחרונה \(km("longestKm")) \(unit), אז הריצה מתחילה מ-\(km("baselineKm")) \(unit) בשבוע (לא מהממוצע של \(km("recentKm"))), ועד \(km("budgetKm")) השבוע")
+                     "רצתם לאחרונה \(km("longestKm")) \(unit), אז הריצה מתחילה מ-\(km("baselineKm")) \(unit) בשבוע (לא מהממוצע של \(km("recentKm"))), ועד \(km("budgetKm")) השבוע")
         case "load_baseline":
             let declared = p["declaredLoad"]?.number?.clean ?? "–", logged = p["loggedLoad"]?.number?.clean ?? "–"
             return L("Load baseline: your declared training week (\(declared)), because your logged history is incomplete (\(logged) a week logged). The week grows from there",
                      "בסיס העומס: שבוע האימונים שהגדרת (\(declared)), כי ההיסטוריה שנרשמה חלקית (נרשמו \(logged) בשבוע). השבוע נבנה משם")
         case "one_leg_session":
-            return L("1 leg session this week: your legs already get running and basketball load", "אימון רגליים אחד השבוע: הרגליים כבר מקבלות עומס מהריצה ומהכדורסל")
+            return L("1 leg session this week: your other sports already load your legs", "אימון רגליים אחד השבוע: הרגליים כבר מקבלות עומס מהענפים האחרים")
         case "upper_owner":
             let n = p["count"]?.intValue ?? 0
             guard n > 0 else { return nil }
@@ -2605,8 +2673,9 @@ private struct OnboardingTweakSheet: View {
     private func apply() {
         for (d, on) in days { model.a.setIn("available_days", [d, "available"], .bool(on)) }
         if volume != 0 {
-            for s in ["run", "strength"] where model.a.sessions(s) > 0 || volume > 0 {
-                let n = max(0, min(7, model.a.sessions(s) + volume))
+            // Only the sports already in the plan change (basketball follows the team); "More" stops at the 14-session cap.
+            for s in ["run", "strength", "ride", "mobility"] where model.a.sessions(s) > 0 && (volume < 0 || model.a.totalSessions < 14) {
+                let n = max(1, min(7, model.a.sessions(s) + volume))
                 if s == "strength" { model.a.setStrengthSessions(n) } else { model.a.setIn("sport_mix", [s, "sessions"], .number(Double(n))) }
             }
         }
@@ -2620,11 +2689,14 @@ private struct OnboardingTweakSheet: View {
 
 /// Shown while the first preview is computed: the plan "assembling" with the real rules it applies (web: Building).
 private struct OBBuilding: View {
+    /// Team games in the plan: the game-day steps are shown only then.
+    var games = false
     @State private var done = 0
     private var steps: [String] {
-        [L("Locking your game days", "נועלים את ימי המשחק"), L("Placing recovery after games", "מציבים התאוששות אחרי משחקים"),
-         L("Fitting sessions to your days", "מתאימים אימונים לימים שלך"), L("Setting paces and zones", "קובעים קצבים ואזורים"),
-         L("Checking 25 safety rules", "בודקים 25 כללי בטיחות")]
+        let gameSteps = games ? [L("Locking your game days", "נועלים את ימי המשחק"), L("Placing recovery after games", "מציבים התאוששות אחרי משחקים")]
+            : [L("Balancing hard and easy days", "מאזנים בין ימים קשים לקלים")]
+        return gameSteps + [L("Fitting sessions to your days", "מתאימים אימונים לימים שלך"), L("Setting paces and zones", "קובעים קצבים ואזורים"),
+                            L("Checking 25 safety rules", "בודקים 25 כללי בטיחות")]
     }
     var body: some View {
         VStack(spacing: 24) {

@@ -23,12 +23,23 @@ struct CoachChatStatus: Decodable, Sendable, Hashable {
     var hardCapUsd: Double?
     var budget: String?             // normal | soft | hard
     var models: CoachChatModels?
+    /// False for everyone but the server's owner: their AI runs only on their own Anthropic key.
+    var isOwner: Bool?
+    /// The owner's display name, sent to everyone else ("don't know what a key is? Message …").
+    var ownerName: String?
 
     /// The banner copy from the contract (nil when the AI is on).
     @MainActor var bannerText: String? {
         guard !enabled else { return nil }
         switch reason {
-        case "no_key": return CoachL10n.pick("AI coach off: add your Anthropic key in Coach settings", "המאמן החכם כבוי: הוסיפו מפתח Anthropic בהגדרות המאמן")
+        case "no_key":
+            if isOwner == false {
+                let who = ownerName?.trimmingCharacters(in: .whitespaces).isEmpty == false ? ownerName! : nil
+                return CoachL10n.pick(
+                    "The AI coach chat runs on your own Anthropic API key. Add it to turn the chat on. " + (who.map { "Don't know what that is? Message \($0)." } ?? "Don't know what that is? Message me."),
+                    "הצ'אט עם המאמן החכם עובד עם מפתח API אישי של Anthropic. הוסיפו אותו כדי להפעיל את הצ'אט. " + (who.map { "לא יודעים מה זה? שלחו הודעה ל\($0)." } ?? "לא יודעים מה זה? שלחו לי הודעה."))
+            }
+            return CoachL10n.pick("AI coach off: add your Anthropic key in Coach settings", "המאמן החכם כבוי: הוסיפו מפתח Anthropic בהגדרות המאמן")
         case "disabled": return CoachL10n.pick("AI coach is turned off", "המאמן החכם כבוי")
         case "hard_cap": return CoachL10n.pick("Monthly AI budget reached. The coach's cards keep working.", "תקציב ה-AI החודשי נוצל. הכרטיסים של המאמן ממשיכים לעבוד.")
         default: return message ?? CoachL10n.pick("AI coach is turned off", "המאמן החכם כבוי")
@@ -258,6 +269,7 @@ struct CoachProposalView: Decodable, Sendable, Hashable, Identifiable {
         case "skip": return String(localized: "Skip this session")
         case "swap_sport": return String(localized: "Swap the sport")
         case "make_harder": return String(localized: "Make it harder")
+        case "restore": return String(localized: "Put it back in the plan")
         case "new_session": return String(localized: "Add a session")
         case "week": return String(localized: "Plan for the week")
         case "pace_update", "pace_adjust": return String(localized: "Update your paces")

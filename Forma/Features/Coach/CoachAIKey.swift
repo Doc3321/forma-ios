@@ -1,12 +1,16 @@
 import SwiftUI
 
 // Settings → Coach: the owner's Anthropic key (web: components/coach/settings/ai-key-card.tsx). Write-only: the server only ever
-// returns where the key comes from and its last four characters. GET/PUT/DELETE /api/coach/chat/key (owner only).
+// returns where the key comes from and its last four characters. GET/PUT/DELETE /api/coach/chat/key: the owner's server key, or each other user's own.
 
 /// GET /api/coach/chat/key.
 struct CoachAIKeyState: Decodable, Sendable, Hashable {
     var source: String          // settings | server | none
     var last4: String?
+    /// False for everyone but the server's owner: their key is their own and only runs their AI.
+    var owner: Bool? = nil
+    /// The owner's name (sent to everyone else), for "not sure? Message …".
+    var ownerName: String? = nil
 }
 
 extension CoachAPI {
@@ -40,9 +44,13 @@ struct CoachAIKeySection: View {
             } else {
                 Text(statusText).font(.subheadline).foregroundStyle(.secondary)
                 if showForm {
-                    Text(L("Your Anthropic API key turns on the coach chat and AI meal reading. Create one at console.anthropic.com → API Keys, set a monthly limit there, then paste it here.",
-                           "מפתח ה-API של Anthropic מפעיל את הצ'אט עם המאמן וזיהוי ארוחות חכם. צרו מפתח ב-console.anthropic.com ← API Keys, הגדירו שם מגבלה חודשית, והדביקו אותו כאן."))
-                        .font(.footnote).foregroundStyle(.secondary)
+                    if state?.owner == false {
+                        friendGuide
+                    } else {
+                        Text(L("Your Anthropic API key turns on the coach chat and AI meal reading. Create one at console.anthropic.com → API Keys, set a monthly limit there, then paste it here.",
+                               "מפתח ה-API של Anthropic מפעיל את הצ'אט עם המאמן וזיהוי ארוחות חכם. צרו מפתח ב-console.anthropic.com ← API Keys, הגדירו שם מגבלה חודשית, והדביקו אותו כאן."))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                     SecureField(L("Anthropic API key", "מפתח API של Anthropic"), text: $value, prompt: Text("sk-ant-…"))
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -72,10 +80,25 @@ struct CoachAIKeySection: View {
         } header: {
             Label(L("AI coach key", "מפתח למאמן החכם"), systemImage: "key.fill")
         } footer: {
-            Label(L("Stored encrypted on your FORMA server. It's never shown again, only its last four characters.",
-                    "נשמר מוצפן בשרת FORMA שלכם. הוא לא יוצג שוב, רק ארבעת התווים האחרונים."), systemImage: "checkmark.shield")
+            Label(L("Stored encrypted on the FORMA server and used only for your own coach. It's never shown again, only its last four characters.",
+                    "נשמר מוצפן בשרת של FORMA ומשמש רק את המאמן שלכם. הוא לא יוצג שוב, רק ארבעת התווים האחרונים."), systemImage: "checkmark.shield")
         }
         .task { await load() }
+    }
+
+    /// For a friend of the owner: what the key is, how to get one in three steps, and who to ask.
+    @ViewBuilder private var friendGuide: some View {
+        let who = (state?.ownerName?.trimmingCharacters(in: .whitespaces)).flatMap { $0.isEmpty ? nil : $0 }
+        VStack(alignment: .leading, spacing: 8) {
+            Text(L("The plan, cards and suggestions work without a key. The AI chat and AI meal reading run on your own Anthropic API key, so you pay only for what you use (usually cents a day).",
+                   "התוכנית, הכרטיסים וההצעות עובדים גם בלי מפתח. הצ'אט עם המאמן החכם וזיהוי הארוחות עובדים עם מפתח API אישי של Anthropic, כך שמשלמים רק על מה שמשתמשים (בדרך כלל כמה אגורות ביום)."))
+            Text(L("1. Sign up at console.anthropic.com\n2. Billing: add a little credit and set a monthly limit\n3. API Keys → Create key, copy it and paste it here",
+                   "1. נרשמים ב-console.anthropic.com\n2. ב-Billing מוסיפים קצת קרדיט ומגדירים מגבלה חודשית\n3. ב-API Keys יוצרים מפתח (Create key), מעתיקים ומדביקים כאן"))
+            Text(who.map { L("Don't know what this is? Message \($0).", "לא יודעים מה זה? שלחו הודעה ל\($0).") }
+                 ?? L("Don't know what this is? Send me a message.", "לא יודעים מה זה? שלחו לי הודעה."))
+                .fontWeight(.semibold)
+        }
+        .font(.footnote).foregroundStyle(.secondary)
     }
 
     private var showForm: Bool { editing || state == nil || state?.source == "none" }

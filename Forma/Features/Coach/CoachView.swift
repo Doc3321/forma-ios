@@ -64,6 +64,7 @@ enum CoachStyle {
         case "swap_easy": return String(localized: "Make it easy")
         case "shorten": return String(localized: "Shorten to \(Int(((p.factor ?? 1) * 100).rounded()))%")
         case "move": return String(localized: "Move to \(day(p.toDate ?? ""))")
+        case "restore": return String(localized: "Put it back in the plan")
         default: return p.kind
         }
     }

@@ -43,6 +43,9 @@ struct RootView: View {
     @State private var tabs = AppTabs.shared
     @State private var pushRouter = PushRouter.shared
     @Environment(\.scenePhase) private var phase
+    /// A new account opens the coach setup once, right after signing in (later it's on the Coach screen and in its settings).
+    @State private var firstSetup = false
+    @AppStorage("coach.firstSetupShown") private var firstSetupShown = false
 
     var body: some View {
         Group {
@@ -60,7 +63,13 @@ struct RootView: View {
                 .tabBarMinimizeBehavior(.onScrollDown)
                 // Ask the coach from any tab, about whatever is open (the session sheet sets the context).
                 .overlay(alignment: .bottomTrailing) { CoachFloatingButton() }
-                .task { await Session.shared.load(); await PushRegistrar.shared.start(); await HealthSync.shared.syncIfAllowed() }
+                .task {
+                    await Session.shared.load()
+                    await openFirstSetupIfNeeded()
+                    await PushRegistrar.shared.start()
+                    await HealthSync.shared.syncIfAllowed()
+                }
+                .fullScreenCover(isPresented: $firstSetup) { CoachOnboardingView(redo: false) {} }
                 // A tapped push opens its screen from the Today tab.
                 .onChange(of: pushRouter.pending) { if pushRouter.pending != nil { tabs.selected = "today" } }
             } else {
@@ -79,6 +88,13 @@ struct RootView: View {
                 }
             }
         }
+    }
+
+    /// First run on this device for an account whose coach isn't set up yet: open the setup (once; "later" is always possible).
+    private func openFirstSetupIfNeeded() async {
+        guard !firstSetupShown, !Config.demo, let settings = try? await CoachAPI.settings() else { return }
+        firstSetupShown = true
+        if !settings.onboarded { firstSetup = true }
     }
 }
 
@@ -123,7 +139,7 @@ struct LoginView: View {
                                 .padding(.horizontal, 18).padding(.vertical, 15)
                                 .glassEffect(.regular.interactive(), in: .capsule)
                         }
-                        if mode == .register { field("Invite code (if you have one)", text: $invite) }
+                        if mode == .register { field("Invite code (from whoever invited you)", text: $invite) }
                         if let error { Text(error).font(.footnote).foregroundStyle(Theme.urgent).multilineTextAlignment(.center) }
                         if let message { Text(message).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center) }
                         Button(action: submit) {
