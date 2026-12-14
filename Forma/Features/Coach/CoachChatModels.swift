@@ -300,11 +300,14 @@ struct CoachSessionView: Decodable, Sendable, Hashable, Identifiable {
     var region: String?
     /// The weekly focus line of a coach-designed leg session.
     var focus: String?
+    /// Upper-body sessions: the owner's routine slot (1 or 2) this session fills.
+    var slot: Int?
+    /// Whether that slot has a routine (created or picked by the owner); an unlinked slot is a placeholder.
+    var linked: Bool?
+    /// Unlinked slots: the web routine builder for the slot (the app opens its own editor instead).
+    var createRoutineUrl: String?
     /// Why the coach put it there (planner reason; the API's text).
     var reason: String?
-    /// Upper-routine slot placeholders ("upper_1", …) and whether a routine is linked; older servers leave them out.
-    var slot: String?
-    var linked: Bool?
     /// False when the server sent no id (team games, previews) and `id` is a local placeholder.
     var hasServerId: Bool
 
@@ -333,16 +336,25 @@ struct CoachSessionView: Decodable, Sendable, Hashable, Identifiable {
         region = try? c.decodeIfPresent(String.self, forKey: .region)
         focus = try? c.decodeIfPresent(String.self, forKey: .focus)
         reason = try? c.decodeIfPresent(String.self, forKey: .reason)
-        slot = try? c.decodeIfPresent(String.self, forKey: .slot)
+        slot = try? c.decodeIfPresent(Int.self, forKey: .slot)
         linked = try? c.decodeIfPresent(Bool.self, forKey: .linked)
+        createRoutineUrl = try? c.decodeIfPresent(String.self, forKey: .createRoutineUrl)
     }
     enum CodingKeys: String, CodingKey {
         case id, source, date, startTime, sport, intent, title, minutes, km, hard, locked, status, plyoContacts, customWorkoutId, workout, adjustment
-        case templateId, region, focus, reason, slot, linked
+        case templateId, region, focus, slot, linked, createRoutineUrl, reason
     }
 
-    /// An upper-body slot that runs one of the owner's routines (the coach only schedules it).
-    var isOwnerRoutine: Bool { templateId != nil }
+    /// An upper-body session that runs one of the owner's routines, or an upper slot still waiting for one (the coach only
+    /// schedules them).
+    var isOwnerRoutine: Bool { templateId != nil || slot != nil }
+    /// An upper slot with no routine yet: "Create this routine" / "Pick a routine".
+    var isUnlinkedSlot: Bool { slot != nil && linked != true && templateId == nil }
+    /// The title to show: an unlinked slot's placeholder in the user's language ("Upper 1" / "עליון 1"), else the title.
+    @MainActor var displayTitle: String {
+        guard isUnlinkedSlot, let n = slot else { return title }
+        return CoachL10n.pick("Upper \(n)", "עליון \(n)")
+    }
     /// The focus line of a coach-designed leg session, when there is one.
     var legFocus: String? {
         guard region == "lower", let f = focus?.trimmingCharacters(in: .whitespacesAndNewlines), !f.isEmpty else { return nil }

@@ -77,7 +77,7 @@ struct CoachSessionCardView: View {
                     .frame(width: 40, height: 40).background(tint, in: .rect(cornerRadius: 12, style: .continuous))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(session.title).font(.headline)
+                    Text(session.displayTitle).font(.headline)
                     Text(subtitle).font(.footnote).foregroundStyle(.secondary)
                     if session.isOwnerRoutine {
                         CoachRoutinePicker(session: session, editable: isPlannedCoach) { updated = $0 }
@@ -104,7 +104,7 @@ struct CoachSessionCardView: View {
             HStack(spacing: 8) {
                 Button { detail = true } label: { Label(CoachL10n.pick("Details", "פרטים"), systemImage: "info.circle") }
                     .buttonStyle(.glass)
-                    .accessibilityLabel(Text(CoachL10n.pick("Details: \(session.title)", "פרטים: \(session.title)")))
+                    .accessibilityLabel(Text(CoachL10n.pick("Details: \(session.displayTitle)", "פרטים: \(session.displayTitle)")))
                 if let doc = session.workout {
                     Button { editing = CoachDocBox(doc: doc) } label: { Label("Open", systemImage: "arrow.up.right.square") }
                         .buttonStyle(.glass)
@@ -421,7 +421,7 @@ struct CoachWeekCardView: View {
                                 Button { detail = s } label: {
                                     HStack(spacing: 8) {
                                         Circle().fill(CoachSport.color(s.source == "game" ? "game" : s.sport)).frame(width: 8, height: 8).accessibilityHidden(true)
-                                        Text(s.title).font(.footnote).multilineTextAlignment(.leading)
+                                        Text(s.displayTitle).font(.footnote).multilineTextAlignment(.leading)
                                         Spacer()
                                         if let m = s.minutes { Text(CoachL10n.pick("\(Int(m.rounded())) min", "\(Int(m.rounded())) דק׳")).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
                                         if s.hard { Image(systemName: "flame.fill").font(.caption).foregroundStyle(Theme.urgent).accessibilityLabel(Text(CoachL10n.pick("Hard", "קשה"))) }

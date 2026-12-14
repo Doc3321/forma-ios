@@ -57,6 +57,8 @@ struct TodayView: View {
     @State private var pushRouter = PushRouter.shared
     @State private var starting = false
     @State private var activeConflict = false
+    /// A coach session (calendar source "plan") whose detail sheet is open.
+    @State private var coachSession: CoachSessionRef?
 
     static func calendarPath() -> String {
         let today = DateOnly.today
@@ -142,6 +144,7 @@ struct TodayView: View {
             pushed = route
         }
         .trainRescheduleHost()
+        .sheet(item: $coachSession) { r in CoachSessionLoaderSheet(id: r.id, date: r.date) }
         .alert("A workout is in progress", isPresented: $activeConflict) {
             Button("Open it") { pushed = .move }
             Button("Cancel", role: .cancel) {}
@@ -186,6 +189,17 @@ struct TodayView: View {
                             .foregroundStyle(.white)
                     }
                 }
+                if item.source == "plan", let sid = item.sessionId {
+                    // The coach's session: what's in it, why, move / skip / swap.
+                    Button { coachSession = CoachSessionRef(id: sid, date: item.date) } label: {
+                        Label(CoachL10n.pick("Details", "פרטים"), systemImage: "info.circle")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.glass)
+                    .accessibilityLabel(Text(CoachL10n.pick("Details: \(item.name)", "פרטים: \(item.name)")))
+                }
                 if pending.count > 1 {
                     Text("+\(pending.count - 1) more today").font(.footnote.weight(.medium)).foregroundStyle(.white.opacity(0.85))
                         .frame(maxWidth: .infinity)
@@ -202,8 +216,23 @@ struct TodayView: View {
                     }
                 }
                 ForEach(done) { i in
-                    Label { Text(i.name).lineLimit(1) } icon: { Image(systemName: i.sport.symbol).foregroundStyle(i.sport.color) }
-                        .font(.subheadline)
+                    if i.source == "plan", let sid = i.sessionId {
+                        // A coach session done today: the sheet shows what it was and why.
+                        Button { coachSession = CoachSessionRef(id: sid, date: i.date) } label: {
+                            HStack(spacing: 8) {
+                                Label { Text(i.name).lineLimit(1) } icon: { Image(systemName: i.sport.symbol).foregroundStyle(i.sport.color) }
+                                Spacer(minLength: 0)
+                                Image(systemName: "chevron.forward").font(.caption2).foregroundStyle(.tertiary).accessibilityHidden(true)
+                            }
+                            .font(.subheadline)
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text(CoachL10n.pick("Details: \(i.name)", "פרטים: \(i.name)")))
+                    } else {
+                        Label { Text(i.name).lineLimit(1) } icon: { Image(systemName: i.sport.symbol).foregroundStyle(i.sport.color) }
+                            .font(.subheadline)
+                    }
                 }
             }
         } else {

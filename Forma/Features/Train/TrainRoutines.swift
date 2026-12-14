@@ -29,6 +29,9 @@ private struct TrainSaveTemplateBody: Encodable {
     let circuits: [TrainCircuit]
 }
 
+private struct TrainCreatedTemplate: Decodable { let id: String }
+private struct TrainUpperSlotBody: Encodable { let templateId: String }
+
 /// One exercise row while editing a routine.
 struct TrainEditorItem: Codable, Hashable, Identifiable {
     var id: String
@@ -155,10 +158,14 @@ struct TrainTemplateEditorView: View {
 
     private static let groups = ["A", "B", "C", "D"]
 
-    init(template: TrainTemplate?) {
+    /// "Create this routine" from an upper slot of the coach plan: saving links slot 1 or 2 to the new routine.
+    private let upperSlot: Int?
+
+    init(template: TrainTemplate?, upperSlot: Int? = nil, suggestedName: String? = nil) {
         self.template = template
+        self.upperSlot = template == nil ? upperSlot : nil
         let d = TrainEditorDraft(
-            name: template?.name ?? "",
+            name: template?.name ?? suggestedName ?? "",
             folder: template?.folder ?? "",
             items: (template?.exercises ?? []).sorted { $0.position < $1.position }.map(TrainEditorItem.init),
             circuits: Dictionary((template?.circuits ?? []).map { ($0.group, $0) }, uniquingKeysWith: { a, _ in a }))
@@ -400,6 +407,9 @@ struct TrainTemplateEditorView: View {
         do {
             if let template {
                 try await API.shared.put("/api/templates/\(template.id)", body)
+            } else if let slot = upperSlot {
+                let created = try await API.shared.post("/api/templates/", body, as: TrainCreatedTemplate.self)
+                try await API.shared.put("/api/coach/me/strength/slots/\(slot)", TrainUpperSlotBody(templateId: created.id))
             } else {
                 try await API.shared.post("/api/templates/", body)
             }

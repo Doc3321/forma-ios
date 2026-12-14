@@ -133,7 +133,7 @@ enum CoachSessionCopy {
     }
 
     /// "Thu 18 Dec · Intervals 6×800" — the chat's "About:" chip.
-    @MainActor static func contextLabel(_ s: CoachSessionView) -> String { "\(CoachStyle.day(s.date)) · \(s.title)" }
+    @MainActor static func contextLabel(_ s: CoachSessionView) -> String { "\(CoachStyle.day(s.date)) · \(s.displayTitle)" }
 
     /// Chat context for a session: coach sessions by `coachSessionId`, running-plan sessions by `sessionId`.
     @MainActor static func chatContext(_ s: CoachSessionView) -> CoachChatContext {
@@ -176,7 +176,7 @@ struct CoachSessionDetailSheet: View {
     /// Actions that change the session need a saved one with a server id, and never apply to games or locked practices.
     private var canChange: Bool { !preview && s.hasServerId && !isGame && !s.locked && (s.source == "coach" || s.source == "plan") }
     /// An upper slot from the planner with no routine linked yet ("Upper 1" placeholder).
-    private var openSlot: Bool { s.slot != nil && s.templateId == nil && s.linked != true }
+    private var openSlot: Bool { s.isUnlinkedSlot }
 
     var body: some View {
         NavigationStack {
@@ -228,7 +228,7 @@ struct CoachSessionDetailSheet: View {
                 .frame(width: 52, height: 52).background(tint.gradient, in: .rect(cornerRadius: 16, style: .continuous))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                Text(s.title).font(.title3.weight(.bold)).fixedSize(horizontal: false, vertical: true)
+                Text(s.displayTitle).font(.title3.weight(.bold)).fixedSize(horizontal: false, vertical: true)
                 Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
                 HStack(spacing: 6) {
                     if let i = CoachSessionCopy.intent(s.intent) { StatusPill(text: i, color: tint) }
@@ -256,17 +256,12 @@ struct CoachSessionDetailSheet: View {
         if s.isOwnerRoutine || openSlot {
             section(L("Your routine", "השגרה שלך"), "dumbbell.fill") {
                 CoachRoutinePicker(session: s, editable: canChange && status == "Planned") { applied($0) }
-                if s.isOwnerRoutine {
+                if !openSlot {
                     CoachRoutineExercises(templateId: s.templateId, limit: 30)
-                } else {
-                    Text(L("Pick one of your upper-body routines for this slot.", "בחרו אחת משגרות פלג הגוף העליון שלכם למשבצת הזו."))
+                } else if !(canChange && status == "Planned") {
+                    // The picker shows "Create this routine" / "Pick a routine" only when the slot can change.
+                    Text(L("Create or pick your routine for this slot from the coach plan.", "צרו או בחרו את השגרה למשבצת הזו מתוך תוכנית המאמן."))
                         .font(.footnote).foregroundStyle(.secondary)
-                    if !preview {
-                        NavigationLink { TrainTemplateEditorView(template: nil) } label: {
-                            Label(L("Create a routine", "יצירת שגרה"), systemImage: "plus")
-                        }
-                        .buttonStyle(.glass)
-                    }
                 }
             }
         }

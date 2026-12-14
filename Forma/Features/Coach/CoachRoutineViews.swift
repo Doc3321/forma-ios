@@ -133,6 +133,12 @@ final class CoachRoutineStore {
         return templates.filter { $0.region == "upper" }
     }
 
+    /// Every routine a slot can use: the upper ones first, then the rest (the API lists "WORKOUT_V1"-style names last).
+    var choices: [CoachOwnerTemplate] {
+        let up = upper
+        return up + templates.filter { t in !up.contains { Self.same($0.id, t.id) } }
+    }
+
     func template(_ id: String?) -> CoachOwnerTemplate? {
         guard let id else { return nil }
         return templates.first { Self.same($0.id, id) }
@@ -170,14 +176,37 @@ struct CoachRoutinePicker: View {
 
     private var store: CoachRoutineStore { CoachRoutineStore.shared }
 
+    @State private var creating = false
+
     var body: some View {
         let current = store.template(session.templateId)
-        let options = store.upper
+        let options = store.choices
+        let unlinked = session.isUnlinkedSlot
+        VStack(alignment: .leading, spacing: 6) {
+        if unlinked && editable, let slot = session.slot {
+            Text(CoachL10n.pick("Create or pick your routine for this slot: every week uses it.", "צור או בחר את השגרה לאימון הזה: כל שבוע ישתמש בה."))
+                .font(.caption).foregroundStyle(.secondary)
+            Button {
+                creating = true
+            } label: {
+                Label(CoachL10n.pick("Create this routine", "יצירת השגרה הזו"), systemImage: "plus")
+                    .font(.caption.weight(.semibold))
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Theme.strength)
+            .controlSize(.small)
+            .sheet(isPresented: $creating, onDismiss: { Task { await store.load(force: true) } }) {
+                NavigationStack {
+                    TrainTemplateEditorView(template: nil, upperSlot: slot, suggestedName: "Upper \(slot)")
+                }
+            }
+        }
         HStack(spacing: 6) {
-            Label(CoachL10n.pick("Your routine", "השגרה שלך"), systemImage: "person.crop.circle.badge.checkmark")
+            Label(unlinked ? CoachL10n.pick("Pick a routine", "בחירת שגרה") : CoachL10n.pick("Your routine", "השגרה שלך"),
+                  systemImage: "person.crop.circle.badge.checkmark")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Theme.strength)
-            if editable && options.count > 1 {
+            if editable && (unlinked ? !options.isEmpty : options.count > 1) {
                 Menu {
                     ForEach(options) { t in
                         Button { pick(t) } label: {
@@ -202,6 +231,7 @@ struct CoachRoutinePicker: View {
             } else if let current {
                 Text(current.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
+        }
         }
         .task { await store.load() }
     }

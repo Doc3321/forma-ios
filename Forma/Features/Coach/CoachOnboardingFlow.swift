@@ -2308,14 +2308,14 @@ private struct OBReveal: View {
                                         Image(systemName: CoachSport.symbol(s.sport)).foregroundStyle(.white).frame(width: 28, height: 28).background(CoachSport.color(s.sport), in: .circle)
                                         VStack(alignment: .leading, spacing: 1) {
                                             HStack(spacing: 4) {
-                                                Text(s.title).font(.subheadline.weight(.semibold)).lineLimit(2)
+                                                Text(s.displayTitle).font(.subheadline.weight(.semibold)).lineLimit(2)
                                                 if s.locked { Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.secondary) }
                                                 if s.hard { Circle().fill(.red).frame(width: 6, height: 6) }
                                             }
                                             Text([s.startTime, s.minutes.map { "\(Int($0))′" }, s.km.map { "\($0.clean) km" }].compactMap { $0 }.joined(separator: " · "))
                                                 .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                                             if s.isOwnerRoutine {
-                                                Text(L("Your routine · the coach only schedules it", "השגרה שלך · המאמן רק משבץ"))
+                                                Text(s.isUnlinkedSlot ? L("Your own upper session · create or pick its routine", "אימון עליון משלך · צור או בחר לו שגרה") : L("Your routine · the coach only schedules it", "השגרה שלך · המאמן רק משבץ"))
                                                     .font(.caption2.weight(.semibold)).foregroundStyle(Theme.strength)
                                             }
                                             if let focus = s.legFocus {
