@@ -193,18 +193,27 @@ final class CoachChatStore {
             statusLabel = nil
         case .error(let e):
             statusLabel = nil
-            error = e.message ?? Self.errorCopy(e.code)
+            error = Self.errorCopy(e.code) ?? e.message ?? CoachL10n.pick("Something went wrong. Try again.", "משהו השתבש. נסו שוב.")
             if e.code == "ai_off" || e.code == "budget" { Task { await self.refreshStatus() } }
         }
     }
 
-    static func errorCopy(_ code: String) -> String {
+    /// Known codes get FORMA's own copy (in the app's language); the server's English message is the fallback.
+    static func errorCopy(_ code: String) -> String? {
+        func L(_ en: String, _ he: String) -> String { CoachL10n.pick(en, he) }
         switch code {
-        case "ai_off": String(localized: "The AI coach is off. Cards and logging still work.")
-        case "budget": String(localized: "Monthly AI budget reached.")
-        case "model_unavailable": String(localized: "The coach model is unavailable. Try again in a minute.")
-        case "busy": String(localized: "The coach is busy. Try again in a moment.")
-        default: String(localized: "Something went wrong. Try again.")
+        case "ai_off": return L("The AI coach is off. Cards and logging still work.", "המאמן החכם כבוי. הכרטיסים והתיעוד עדיין עובדים.")
+        case "budget": return L("This month's AI budget is used up.", "תקציב ה-AI של החודש נוצל.")
+        case "model_unavailable": return L("The coach is unavailable right now. Try again in a minute.", "המאמן לא זמין כרגע. נסו שוב בעוד דקה.")
+        case "busy": return L("The coach is still answering your last message.", "המאמן עדיין עונה על ההודעה הקודמת.")
+        case "key_invalid": return L("Anthropic rejected the AI key. Replace it in Coach settings.", "Anthropic דחתה את מפתח ה-AI. החליפו אותו בהגדרות המאמן.")
+        case "key_forbidden": return L("This AI key isn't allowed to use the coach's model.", "למפתח ה-AI הזה אין הרשאה למודל של המאמן.")
+        case "model_not_found": return L("The AI model the coach uses isn't available to this key.", "מודל ה-AI של המאמן לא זמין למפתח הזה.")
+        case "no_credit": return L("The Anthropic account is out of credit. Add credit, then try again.", "נגמר הקרדיט בחשבון Anthropic. הוסיפו קרדיט ונסו שוב.")
+        case "bad_request": return L("The AI service refused this request (a problem on our side). Try rephrasing.", "שירות ה-AI דחה את הבקשה (תקלה אצלנו). נסו לנסח אחרת.")
+        case "refused": return L("The coach can't help with that one.", "המאמן לא יכול לעזור בזה.")
+        case "network": return L("Connection lost.", "החיבור אבד.")
+        default: return nil
         }
     }
 
