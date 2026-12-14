@@ -300,11 +300,20 @@ struct CoachSessionView: Decodable, Sendable, Hashable, Identifiable {
     var region: String?
     /// The weekly focus line of a coach-designed leg session.
     var focus: String?
+    /// Why the coach put it there (planner reason; the API's text).
+    var reason: String?
+    /// Upper-routine slot placeholders ("upper_1", …) and whether a routine is linked; older servers leave them out.
+    var slot: String?
+    var linked: Bool?
+    /// False when the server sent no id (team games, previews) and `id` is a local placeholder.
+    var hasServerId: Bool
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         // Plan sessions and team games may have no id yet.
-        id = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? UUID().uuidString
+        let serverId = try? c.decodeIfPresent(String.self, forKey: .id)
+        hasServerId = serverId != nil
+        id = serverId ?? UUID().uuidString
         source = try c.decodeIfPresent(String.self, forKey: .source)
         date = try c.decodeIfPresent(String.self, forKey: .date) ?? DateOnly.today
         startTime = try c.decodeIfPresent(String.self, forKey: .startTime)
@@ -323,10 +332,13 @@ struct CoachSessionView: Decodable, Sendable, Hashable, Identifiable {
         templateId = try? c.decodeIfPresent(String.self, forKey: .templateId)
         region = try? c.decodeIfPresent(String.self, forKey: .region)
         focus = try? c.decodeIfPresent(String.self, forKey: .focus)
+        reason = try? c.decodeIfPresent(String.self, forKey: .reason)
+        slot = try? c.decodeIfPresent(String.self, forKey: .slot)
+        linked = try? c.decodeIfPresent(Bool.self, forKey: .linked)
     }
     enum CodingKeys: String, CodingKey {
         case id, source, date, startTime, sport, intent, title, minutes, km, hard, locked, status, plyoContacts, customWorkoutId, workout, adjustment
-        case templateId, region, focus
+        case templateId, region, focus, reason, slot, linked
     }
 
     /// An upper-body slot that runs one of the owner's routines (the coach only schedules it).

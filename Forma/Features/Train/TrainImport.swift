@@ -30,6 +30,7 @@ struct TrainExportSheet: View {
                             .padding()
                     }
                     .background(Color(.secondarySystemBackground))
+                    .coachFloatingButtonHidden()
                     .safeAreaInset(edge: .bottom) {
                         GlassEffectContainer(spacing: 10) {
                             HStack(spacing: 10) {

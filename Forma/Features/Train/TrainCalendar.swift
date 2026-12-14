@@ -379,6 +379,7 @@ private struct TrainPlanActions: View {
 struct TrainPlanItemView: View {
     let item: TrainCalendarItem
     @Environment(\.dismiss) private var dismiss
+    @State private var coachSession: CoachSessionRef?
 
     private var isDone: Bool { item.isDone }
     private var logged: Bool { item.workoutId != nil || item.hoopsSessionId != nil && !["planned", "missed", "skipped", "moved"].contains(item.state) }
@@ -415,6 +416,15 @@ struct TrainPlanItemView: View {
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets())
 
+            // Coach plan sessions: the full content, why it's there, and move / skip / ask the coach.
+            if item.source == "plan", let sid = item.sessionId {
+                Section {
+                    Button { coachSession = CoachSessionRef(id: sid, date: item.date) } label: {
+                        Label(CoachL10n.pick("Session details and coach", "פרטי האימון והמאמן"), systemImage: "sparkles")
+                    }
+                }
+            }
+
             Section { TrainPlanActions(item: item) { dismiss() } }
 
             Section {
@@ -433,6 +443,7 @@ struct TrainPlanItemView: View {
         .navigationTitle(item.isRest ? (item.name.isEmpty ? String(localized: "Recovery day") : item.name) : item.name)
         .navigationBarTitleDisplayMode(.inline)
         .trainRescheduleHost()
+        .sheet(item: $coachSession) { r in CoachSessionLoaderSheet(id: r.id, date: r.date) }
     }
 
     @ViewBuilder

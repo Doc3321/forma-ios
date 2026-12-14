@@ -2212,10 +2212,13 @@ private extension View {
 
 private struct OBReveal: View {
     var model: CoachOnboardingModel
+    /// A week-1 session opened from the preview (content and why only: nothing is saved yet).
+    @State private var detail: CoachSessionView?
     private static let phaseColors: [String: Color] = ["base": .green, "build": .orange, "peak": .red, "taper": CoachStyle.accent, "deload": .gray, "in_season": Theme.hoops]
     var body: some View {
         if let p = model.preview {
             content(p).opacity(model.previewing ? 0.6 : 1)
+                .sheet(item: $detail) { s in CoachSessionDetailSheet(session: s, preview: true) }
         } else if let e = model.error, !model.previewing {
             VStack(spacing: 12) {
                 Text(L("Couldn't build the preview.", "לא הצלחנו לבנות את התצוגה.")).font(.title3.weight(.bold))
@@ -2300,6 +2303,7 @@ private struct OBReveal: View {
                                         .padding(.horizontal, 10).overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4])).foregroundStyle(.secondary.opacity(0.5)))
                                 }
                                 ForEach(day.sessions) { s in
+                                    Button { detail = s } label: {
                                     HStack(spacing: 8) {
                                         Image(systemName: CoachSport.symbol(s.sport)).foregroundStyle(.white).frame(width: 28, height: 28).background(CoachSport.color(s.sport), in: .circle)
                                         VStack(alignment: .leading, spacing: 1) {
@@ -2320,8 +2324,13 @@ private struct OBReveal: View {
                                             }
                                         }
                                         Spacer(minLength: 0)
+                                        Image(systemName: "chevron.forward").font(.caption2).foregroundStyle(.tertiary).accessibilityHidden(true)
                                     }
                                     .padding(8).background(CoachSport.color(s.sport).opacity(0.12), in: .rect(cornerRadius: 12, style: .continuous))
+                                    .contentShape(.rect)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityHint(Text(L("Shows what's in this session and why", "מציג מה יש באימון ולמה")))
                                 }
                             }
                         }

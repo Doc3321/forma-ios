@@ -198,6 +198,7 @@ struct FoodTargetsView: View {
                 Color.clear.frame(height: 60).listRowBackground(Color.clear)
             }
         }
+        .coachFloatingButtonHidden()
         .safeAreaInset(edge: .bottom) {
             if dirty {
                 Button { save() } label: { Text("Save changes").font(.headline).frame(maxWidth: .infinity, minHeight: 34) }

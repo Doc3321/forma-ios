@@ -46,6 +46,8 @@ struct RootView: View {
                     Tab("More", systemImage: "square.grid.2x2", value: "more") { NavigationStack { MoreView() } }
                 }
                 .tabBarMinimizeBehavior(.onScrollDown)
+                // Ask the coach from any tab, about whatever is open (the session sheet sets the context).
+                .overlay(alignment: .bottomTrailing) { CoachFloatingButton() }
                 .task { await Session.shared.load(); await PushRegistrar.shared.start(); await HealthSync.shared.syncIfAllowed() }
                 // A tapped push opens its screen from the Today tab.
                 .onChange(of: pushRouter.pending) { if pushRouter.pending != nil { tab = "today" } }

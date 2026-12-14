@@ -258,6 +258,7 @@ struct TrainScheduleEditorView: View {
                 .accessibilityLabel("Copy as training code")
             }
         }
+        .coachFloatingButtonHidden()
         .safeAreaInset(edge: .bottom) {
             if dirty {
                 GlassEffectContainer(spacing: 10) {

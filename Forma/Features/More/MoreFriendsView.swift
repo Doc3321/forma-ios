@@ -656,6 +656,7 @@ struct MoreNewChallengeView: View {
         }
         .navigationTitle("New challenge")
         .navigationBarTitleDisplayMode(.inline)
+        .coachFloatingButtonHidden()
         .safeAreaInset(edge: .bottom) {
             if friends.value?.isEmpty == false {
                 Button { create() } label: {

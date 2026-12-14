@@ -58,6 +58,7 @@ struct CoachSessionCardView: View {
     @State private var editing: CoachDocBox?
     @State private var watchStatus: String?
     @State private var status: String?
+    @State private var detail = false
     /// The session as updated here (e.g. after picking another routine), until the parent passes a new one.
     @State private var updated: CoachSessionView?
     private let original: CoachSessionView
@@ -101,6 +102,9 @@ struct CoachSessionCardView: View {
                 }
             }
             HStack(spacing: 8) {
+                Button { detail = true } label: { Label(CoachL10n.pick("Details", "פרטים"), systemImage: "info.circle") }
+                    .buttonStyle(.glass)
+                    .accessibilityLabel(Text(CoachL10n.pick("Details: \(session.title)", "פרטים: \(session.title)")))
                 if let doc = session.workout {
                     Button { editing = CoachDocBox(doc: doc) } label: { Label("Open", systemImage: "arrow.up.right.square") }
                         .buttonStyle(.glass)
@@ -124,8 +128,17 @@ struct CoachSessionCardView: View {
             .font(.subheadline)
             if let watchStatus { Text(watchStatus).font(.caption).foregroundStyle(.secondary) }
         }
+        // The whole card opens the session sheet; its own buttons and menus keep their taps.
+        .contentShape(.rect)
+        .onTapGesture { detail = true }
         .sheet(item: $editing) { box in
             NavigationStack { WorkoutBuilderView(doc: box.doc, customWorkoutId: session.customWorkoutId, showsClose: true) }
+        }
+        .sheet(isPresented: $detail) {
+            CoachSessionDetailSheet(session: session) { next in
+                updated = next
+                status = next.status
+            }
         }
         .onChange(of: original) { _, _ in updated = nil }
     }
@@ -160,14 +173,24 @@ struct CoachDocBox: Identifiable, Hashable {
 /// Before → after diff, rule checks, Approve / Edit / Decline, and Undo for 10 minutes after Approve.
 struct CoachProposalCardView: View {
     let proposal: CoachProposalView
-    var approveTitle: String = String(localized: "Approve")
+    var approveTitle: String? = nil
+    private var approveText: String { approveTitle ?? CoachL10n.pick("Approve", "אישור") }
     @State private var current: CoachProposalView?
     @State private var busy = false
     @State private var error: String?
     @State private var declining = false
     @State private var editing = false
+    @State private var sessionRef: CoachSessionRef?
 
     private var p: CoachProposalView { current ?? proposal }
+
+    /// The coach session this proposal is about, on the day it sits now (after applying: its new day).
+    private var ref: CoachSessionRef? {
+        guard let id = p.coachSessionId else { return nil }
+        let date = p.state == "Accepted" ? (p.after?.date ?? p.toDate ?? p.sessionDate) : (p.before?.date ?? p.sessionDate ?? p.after?.date)
+        guard let date else { return nil }
+        return CoachSessionRef(id: id, date: date)
+    }
 
     var body: some View {
         CoachCardShell(tint: p.blocked ? Theme.urgent : CoachStyle.accent) {
@@ -179,7 +202,20 @@ struct CoachProposalCardView: View {
             if let title = p.sessionTitle ?? p.before?.title ?? p.after?.title {
                 Text(title).font(.subheadline.weight(.semibold))
             }
-            diff
+            if let ref {
+                Button { sessionRef = ref } label: {
+                    HStack(alignment: .center, spacing: 6) {
+                        diff
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.tertiary).accessibilityHidden(true)
+                    }
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(Text(CoachL10n.pick("Shows the session's details", "מציג את פרטי האימון")))
+            } else {
+                diff
+            }
             if let e = p.evidence ?? p.reason, !e.isEmpty { Text(e).font(.footnote).foregroundStyle(.secondary) }
             if !p.checks.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
@@ -189,13 +225,14 @@ struct CoachProposalCardView: View {
             if let error { Text(error).font(.footnote).foregroundStyle(Theme.urgent) }
             actions
         }
-        .confirmationDialog("Why not?", isPresented: $declining, titleVisibility: .visible) {
-            Button("Not now") { decline("not_now") }
-            Button("I don't like this workout") { decline("dont_like") }
-            Button("I feel fine") { decline("feel_fine") }
-            Button("Other") { decline("other") }
-            Button("Skip", role: .cancel) { decline(nil) }
+        .confirmationDialog(CoachL10n.pick("Why not?", "למה לא?"), isPresented: $declining, titleVisibility: .visible) {
+            Button(CoachL10n.pick("Not now", "לא עכשיו")) { decline("not_now") }
+            Button(CoachL10n.pick("I don't like this workout", "האימון הזה לא מתאים לי")) { decline("dont_like") }
+            Button(CoachL10n.pick("I feel fine", "אני מרגיש טוב")) { decline("feel_fine") }
+            Button(CoachL10n.pick("Other", "אחר")) { decline("other") }
+            Button(CoachL10n.pick("Skip", "דילוג"), role: .cancel) { decline(nil) }
         }
+        .sheet(item: $sessionRef) { r in CoachSessionLoaderSheet(id: r.id, date: r.date) }
         .sheet(isPresented: $editing) {
             CoachProposalEditSheet(proposal: p) { updated in current = updated }
                 .presentationDetents([.medium, .large])
@@ -241,17 +278,17 @@ struct CoachProposalCardView: View {
     @ViewBuilder private var actions: some View {
         if p.isPending {
             HStack(spacing: 8) {
-                Button { run { try await CoachAPI.accept(p.id) } } label: { Label(approveTitle, systemImage: "checkmark") }
+                Button { run { try await CoachAPI.accept(p.id) } } label: { Label(approveText, systemImage: "checkmark") }
                     .buttonStyle(.glassProminent).tint(CoachStyle.accent)
                     .disabled(p.blocked)
-                    .accessibilityLabel(Text("\(approveTitle): \(p.title)"))
+                    .accessibilityLabel(Text("\(approveText): \(p.title)"))
                     .accessibilityHint(p.blocked ? Text("Blocked by a safety rule") : Text("Applies the change"))
-                Button { editing = true } label: { Label("Edit", systemImage: "slider.horizontal.3") }
+                Button { editing = true } label: { Label(CoachL10n.pick("Edit", "עריכה"), systemImage: "slider.horizontal.3") }
                     .buttonStyle(.glass)
-                    .accessibilityLabel(Text("Edit: \(p.title)"))
-                Button { declining = true } label: { Label("Decline", systemImage: "xmark") }
+                    .accessibilityLabel(Text(CoachL10n.pick("Edit: \(p.title)", "עריכה: \(p.title)")))
+                Button { declining = true } label: { Label(CoachL10n.pick("Dismiss", "דחייה"), systemImage: "xmark") }
                     .buttonStyle(.glass)
-                    .accessibilityLabel(Text("Decline: \(p.title)"))
+                    .accessibilityLabel(Text(CoachL10n.pick("Dismiss: \(p.title)", "דחייה: \(p.title)")))
             }
             .font(.subheadline)
             .disabled(busy)
@@ -358,6 +395,7 @@ struct CoachWeekCardView: View {
     @State private var expanded: String?
     /// Sessions changed here (another routine picked), by id.
     @State private var overrides: [String: CoachSessionView] = [:]
+    @State private var detail: CoachSessionView?
 
     /// Routines can be swapped once the week is real: no proposal, or one that's been applied.
     private var canEditRoutines: Bool { proposal == nil || proposal?.state == "Accepted" }
@@ -380,13 +418,19 @@ struct CoachWeekCardView: View {
                         ForEach(day.sessions) { original in
                             let s = overrides[original.id] ?? original
                             VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 8) {
-                                    Circle().fill(CoachSport.color(s.source == "game" ? "game" : s.sport)).frame(width: 8, height: 8).accessibilityHidden(true)
-                                    Text(s.title).font(.footnote)
-                                    Spacer()
-                                    if let m = s.minutes { Text(String(localized: "\(Int(m.rounded())) min")).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
-                                    if s.hard { Image(systemName: "flame.fill").font(.caption).foregroundStyle(Theme.urgent).accessibilityLabel(Text("Hard")) }
+                                Button { detail = s } label: {
+                                    HStack(spacing: 8) {
+                                        Circle().fill(CoachSport.color(s.source == "game" ? "game" : s.sport)).frame(width: 8, height: 8).accessibilityHidden(true)
+                                        Text(s.title).font(.footnote).multilineTextAlignment(.leading)
+                                        Spacer()
+                                        if let m = s.minutes { Text(CoachL10n.pick("\(Int(m.rounded())) min", "\(Int(m.rounded())) דק׳")).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                                        if s.hard { Image(systemName: "flame.fill").font(.caption).foregroundStyle(Theme.urgent).accessibilityLabel(Text(CoachL10n.pick("Hard", "קשה"))) }
+                                        Image(systemName: "chevron.forward").font(.caption2).foregroundStyle(.tertiary).accessibilityHidden(true)
+                                    }
+                                    .contentShape(.rect)
                                 }
+                                .buttonStyle(.plain)
+                                .accessibilityHint(Text(CoachL10n.pick("Shows the session's details", "מציג את פרטי האימון")))
                                 if s.isOwnerRoutine {
                                     CoachRoutinePicker(session: s, editable: canEditRoutines && s.source == "coach" && (s.status ?? "Planned") == "Planned") { overrides[original.id] = $0 }
                                         .padding(.leading, 16)
@@ -402,7 +446,11 @@ struct CoachWeekCardView: View {
                 }
                 ForEach(Array(week.checks.enumerated()), id: \.offset) { _, c in CoachCheckRow(check: c) }
             }
-            if let proposal { CoachProposalCardView(proposal: proposal, approveTitle: String(localized: "Approve week")) }
+            if let proposal { CoachProposalCardView(proposal: proposal, approveTitle: CoachL10n.pick("Approve week", "אישור השבוע")) }
+        }
+        // A week still waiting for approval isn't saved yet: its sessions open read-only.
+        .sheet(item: $detail) { s in
+            CoachSessionDetailSheet(session: s, preview: !canEditRoutines) { overrides[s.id] = $0 }
         }
     }
 

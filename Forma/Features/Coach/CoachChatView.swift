@@ -32,7 +32,7 @@ struct CoachChatView: View {
                             CoachMessageRow(message: m, store: store, isLast: m.id == store.messages.last?.id) { reply in send(reply) }
                                 .id(m.id)
                         }
-                        if let e = store.error { ErrorBanner(text: e) }
+                        if store.error != nil { CoachChatErrorCard(store: store) }
                         Color.clear.frame(height: 1).id("bottom")
                     }
                     .padding(.horizontal, 16)
@@ -102,23 +102,30 @@ struct CoachChatView: View {
 
 
     private var starters: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Image(systemName: "bubble.left.and.text.bubble.right.fill")
-                .font(.largeTitle).foregroundStyle(CoachStyle.accent)
-                .accessibilityHidden(true)
-            Text(CoachL10n.pick("Ask your coach", "שאל את המאמן")).font(.title2.weight(.bold))
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                CoachAvatar(size: 52)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(CoachL10n.pick("Your coach", "המאמן שלך")).font(.title2.weight(.bold))
+                    Text(CoachL10n.pick("Knows your plan, load and recovery", "מכיר את התוכנית, העומס וההתאוששות שלך"))
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
             Text(CoachL10n.pick("Plans, swaps, workouts and why your body feels the way it does. Every change waits for your OK.", "תוכניות, החלפות, אימונים ולמה הגוף מרגיש כמו שהוא מרגיש. כל שינוי מחכה לאישור שלך."))
                 .font(.subheadline).foregroundStyle(.secondary)
+            Text(CoachL10n.pick("Try asking", "אפשר לשאול")).font(.caption.weight(.semibold)).foregroundStyle(.secondary).textCase(.uppercase)
             ForEach(store.starters(), id: \.self) { s in
                 Button { send(s) } label: {
-                    HStack {
+                    HStack(spacing: 10) {
+                        Image(systemName: "sparkle").font(.footnote).foregroundStyle(CoachStyle.accent).accessibilityHidden(true)
                         Text(s).multilineTextAlignment(.leading)
                         Spacer(minLength: 8)
-                        Image(systemName: "arrow.up.forward").font(.footnote).foregroundStyle(.secondary)
+                        Image(systemName: "arrow.up").font(.footnote.weight(.semibold)).foregroundStyle(CoachStyle.accent).accessibilityHidden(true)
                     }
-                    .padding(14)
+                    .padding(.horizontal, 14).padding(.vertical, 12)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(.background.secondary, in: .rect(cornerRadius: 16, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(CoachStyle.accent.opacity(0.18), lineWidth: 1))
                 }
                 .buttonStyle(.plain)
                 .accessibilityHint(Text(CoachL10n.pick("Sends this to the coach", "שולח את זה למאמן")))
@@ -189,19 +196,27 @@ struct CoachMessageRow: View {
                 CoachMarkdownText(text: message.plainText)
                     .padding(.horizontal, 14).padding(.vertical, 10)
                     .foregroundStyle(.white)
-                    .background(CoachStyle.accent, in: .rect(cornerRadius: 20, style: .continuous))
+                    .background(CoachStyle.accent.gradient, in: UnevenRoundedRectangle(topLeadingRadius: 20, bottomLeadingRadius: 20, bottomTrailingRadius: 6, topTrailingRadius: 20, style: .continuous))
                     .accessibilityLabel(Text(CoachL10n.pick("You: \(message.plainText)", "אתה: \(message.plainText)")))
             }
+            .padding(.top, 4)
         } else {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
+                // Coach identity on every reply.
+                HStack(spacing: 8) {
+                    CoachAvatar(size: 26)
+                    Text(CoachL10n.pick("Coach", "המאמן")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(CoachL10n.pick("Coach", "המאמן")))
                 ForEach(Array(message.blocks.enumerated()), id: \.offset) { _, block in
                     CoachBlockView(block: block, store: store)
                 }
                 if message.state == "streaming" {
                     if isLast, let label = store.statusLabel {
-                        CoachShimmer(text: label)
+                        CoachToolChip(tool: store.statusTool, label: label)
                     } else if message.blocks.isEmpty {
-                        CoachShimmer(text: CoachL10n.pick("Thinking…", "חושב…"))
+                        CoachTypingDots()
                     }
                 }
                 if message.state == "interrupted" {
@@ -214,6 +229,7 @@ struct CoachMessageRow: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 4)
         }
     }
 }
@@ -228,7 +244,7 @@ struct CoachBlockView: View {
         case .text(let t):
             CoachMarkdownText(text: t)
                 .padding(.horizontal, 14).padding(.vertical, 10)
-                .background(.background.secondary, in: .rect(cornerRadius: 20, style: .continuous))
+                .background(.background.secondary, in: UnevenRoundedRectangle(topLeadingRadius: 6, bottomLeadingRadius: 20, bottomTrailingRadius: 20, topTrailingRadius: 20, style: .continuous))
         case .session(let s): CoachSessionCardView(session: s)
         case .proposal(let p): CoachProposalCardView(proposal: p)
         case .week(let p, let w): CoachWeekCardView(proposal: p, week: w)
@@ -293,9 +309,11 @@ struct CoachQuickReplies: View {
             HStack(spacing: 8) {
                 ForEach(items, id: \.self) { item in
                     Button { onTap(item) } label: {
-                        Text(item).font(.subheadline.weight(.semibold)).padding(.horizontal, 14).padding(.vertical, 8)
+                        Text(item).font(.subheadline.weight(.semibold)).foregroundStyle(CoachStyle.accent)
+                            .padding(.horizontal, 14).padding(.vertical, 8)
                     }
                     .buttonStyle(.glass)
+                    .tint(CoachStyle.accent)
                     .accessibilityHint(Text(CoachL10n.pick("Sends this reply", "שולח את התשובה הזו")))
                 }
             }
@@ -376,5 +394,119 @@ struct CoachAskButton: View {
         }
         .task { await availability.check() }
         .sheet(isPresented: $open) { CoachChatView(context: context) }
+    }
+}
+
+// MARK: - Polish pieces
+
+/// The coach's identity: a round accent badge.
+struct CoachAvatar: View {
+    var size: CGFloat = 28
+
+    var body: some View {
+        Image(systemName: "sparkles")
+            .font(.system(size: size * 0.46, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(LinearGradient(colors: [CoachStyle.accent, CoachStyle.hrv], startPoint: .topLeading, endPoint: .bottomTrailing), in: .circle)
+            .accessibilityHidden(true)
+    }
+}
+
+/// Three dots that pulse while the coach is writing (static with Reduce Motion).
+struct CoachTypingDots: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 0.15, paused: reduceMotion)) { ctx in
+            let t = ctx.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 5) {
+                ForEach(0..<3, id: \.self) { i in
+                    let phase = reduceMotion ? 1 : (sin(t * 5 - Double(i) * 0.8) + 1) / 2
+                    Circle()
+                        .fill(Color.secondary)
+                        .frame(width: 7, height: 7)
+                        .opacity(0.35 + 0.65 * phase)
+                        .scaleEffect(0.8 + 0.2 * phase)
+                }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 12)
+            .background(.background.secondary, in: .capsule)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(CoachL10n.pick("The coach is writing", "המאמן כותב")))
+    }
+}
+
+/// The running tool as a chip: symbol + localized label, gently pulsing.
+struct CoachToolChip: View {
+    let tool: String?
+    let label: String
+
+    var body: some View {
+        let chip = CoachChatStore.toolChip(tool: tool, label: label)
+        HStack(spacing: 6) {
+            Image(systemName: chip.symbol).font(.caption.weight(.semibold)).accessibilityHidden(true)
+            CoachShimmer(text: chip.text)
+        }
+        .foregroundStyle(CoachStyle.accent)
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(CoachStyle.accent.opacity(0.1), in: .capsule)
+    }
+}
+
+/// The real reason a reply failed, its code, and what to do: retry, or fix the AI key / credit in settings.
+struct CoachChatErrorCard: View {
+    let store: CoachChatStore
+
+    private var code: String? { store.errorCode }
+    private var keyProblem: Bool { ["key_invalid", "key_forbidden", "model_not_found", "no_credit", "ai_off"].contains(code ?? "") }
+    private var canRetry: Bool { !["refused", "owner_only"].contains(code ?? "") }
+
+    private var title: String {
+        switch code ?? "" {
+        case "key_invalid", "key_forbidden", "model_not_found": CoachL10n.pick("AI key problem", "בעיה במפתח ה-AI")
+        case "no_credit": CoachL10n.pick("Out of AI credit", "נגמר הקרדיט ל-AI")
+        case "budget": CoachL10n.pick("Monthly budget reached", "תקציב החודש נוצל")
+        case "network": CoachL10n.pick("Connection lost", "החיבור אבד")
+        case "busy": CoachL10n.pick("Still answering", "עדיין עונה")
+        case "model_unavailable": CoachL10n.pick("Coach unavailable", "המאמן לא זמין")
+        case "ai_off": CoachL10n.pick("AI coach is off", "המאמן החכם כבוי")
+        default: CoachL10n.pick("The coach couldn't answer", "המאמן לא הצליח לענות")
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.urgent).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(.subheadline.weight(.semibold))
+                    if let e = store.error { Text(e).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                    if let code { Text(verbatim: code).font(.caption2.monospaced()).foregroundStyle(.tertiary) }
+                }
+            }
+            HStack(spacing: 8) {
+                if canRetry {
+                    Button { store.retryLast() } label: { Label(CoachL10n.pick("Try again", "לנסות שוב"), systemImage: "arrow.clockwise") }
+                        .buttonStyle(.glassProminent).tint(CoachStyle.accent)
+                        .disabled(store.isStreaming)
+                }
+                if keyProblem {
+                    NavigationLink {
+                        CoachAIKeyScreen { Task { await store.refreshStatus() } }
+                    } label: { Label(CoachL10n.pick("AI key", "מפתח AI"), systemImage: "key") }
+                    .buttonStyle(.glass)
+                }
+                Button { store.dismissError() } label: { Text(CoachL10n.pick("Dismiss", "סגירה")) }
+                    .buttonStyle(.glass)
+            }
+            .font(.subheadline)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.urgent.opacity(0.08), in: .rect(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Theme.urgent.opacity(0.25), lineWidth: 1))
+        .accessibilityElement(children: .contain)
     }
 }

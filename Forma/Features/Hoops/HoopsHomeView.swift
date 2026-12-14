@@ -47,7 +47,6 @@ struct HoopsHomeView: View {
         }
         .navigationTitle("Hoops")
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { CoachAskButton() }
             ToolbarItemGroup(placement: .primaryAction) {
                 Menu {
                     Button { push = .lab } label: { Label("Start a saved workout", systemImage: "play.circle") }

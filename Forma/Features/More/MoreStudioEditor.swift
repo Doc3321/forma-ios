@@ -248,6 +248,7 @@ struct MoreStudioEditorView: View {
                 Toggle("FORMA branding", isOn: $design.branding)
             }
         }
+        .coachFloatingButtonHidden()
         .safeAreaInset(edge: .bottom) { actionBar(a) }
     }
 

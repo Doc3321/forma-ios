@@ -154,6 +154,7 @@ struct TrainActiveWorkoutView: View {
                 Button("Done") { hideKeyboard() }
             }
         }
+        .coachFloatingButtonHidden()
         .safeAreaInset(edge: .bottom) { bottomBar(workout, totals: totals) }
         .task(id: session.exerciseSignature) { await session.loadSupport() }
         .sheet(isPresented: $pickerOpen) {

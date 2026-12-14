@@ -162,6 +162,7 @@ struct HoopsLogView: View {
         }
         .navigationTitle("Log a shooting session")
         .navigationBarTitleDisplayMode(.inline)
+        .coachFloatingButtonHidden()
         .safeAreaInset(edge: .bottom) {
             Button { save() } label: {
                 Label(attempts > 0 ? "Save session · \(makes)/\(attempts)" : "Save session", systemImage: "square.and.arrow.down")

@@ -154,6 +154,7 @@ struct FoodLogView: View {
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("Close") { finish() } }
         }
+        .coachFloatingButtonHidden()
         .safeAreaInset(edge: .bottom) {
             if !items.isEmpty {
                 let sum = FoodDraftItem.totals(items)

@@ -112,6 +112,7 @@ struct HoopsActiveSessionView: View {
             .padding(.bottom, 20)
         }
         .background(Color(.systemGroupedBackground))
+        .coachFloatingButtonHidden()
         .safeAreaInset(edge: .bottom) { bottomControls }
         .navigationTitle(doc.title)
         .navigationBarTitleDisplayMode(.inline)

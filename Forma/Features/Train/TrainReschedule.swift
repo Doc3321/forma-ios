@@ -464,6 +464,7 @@ private struct TrainMissReasonStep: View {
             }
         }
         .listStyle(.insetGrouped)
+        .coachFloatingButtonHidden()
         .safeAreaInset(edge: .bottom) {
             if flow.error == nil {
                 GlassEffectContainer {
@@ -612,6 +613,7 @@ struct TrainProposalView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .coachFloatingButtonHidden()
         .safeAreaInset(edge: .bottom) { actions }
     }
 

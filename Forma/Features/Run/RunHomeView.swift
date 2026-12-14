@@ -44,7 +44,6 @@ struct RunHomeView: View {
         .background(Color(.systemGroupedBackground))
         .navigationTitle("Run")
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { CoachAskButton() }
             ToolbarItem(placement: .topBarTrailing) {
                 NavigationLink { RunToolsView() } label: { Image(systemName: "function") }
                     .accessibilityLabel("Pace tools")

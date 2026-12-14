@@ -69,6 +69,7 @@ struct RunCoachNewView: View {
                 Text("\(step.rawValue + 1) of \(Step.allCases.count)").font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
             }
         }
+        .coachFloatingButtonHidden()
         .safeAreaInset(edge: .bottom) {
             GlassEffectContainer {
                 HStack(spacing: 10) {

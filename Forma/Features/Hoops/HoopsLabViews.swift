@@ -288,6 +288,7 @@ struct HoopsWorkoutPreview: View {
             }
             .disabled(busy)
         }
+        .coachFloatingButtonHidden()
         .safeAreaInset(edge: .bottom) {
             Button { route = HoopsSessionRoute(id: HoopsStarter.start(t)) } label: {
                 Label("Start workout", systemImage: "play.fill").font(.title3.weight(.bold)).frame(maxWidth: .infinity, minHeight: 52)

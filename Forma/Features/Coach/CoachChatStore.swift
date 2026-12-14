@@ -15,9 +15,15 @@ final class CoachChatStore {
     private(set) var messages: [CoachMessage] = []
     private(set) var phase: Phase = .idle
     private(set) var statusLabel: String?
+    /// The tool behind the status line (get_load, propose_week, …) for a localized chip.
+    private(set) var statusTool: String?
     private(set) var aiStatus: CoachChatStatus?
     private(set) var loading = false
     var error: String?
+    /// The stream's error code (key_invalid, no_credit, busy, …) when the error came from the server.
+    private(set) var errorCode: String?
+    /// The last message sent, for Retry.
+    private var lastSent: (text: String, context: CoachChatContext?)?
 
     /// Context chip ("About: Thu · Intervals 6×800"), sent with the next message and then cleared.
     var context: CoachChatContext?
@@ -85,9 +91,11 @@ final class CoachChatStore {
         let text = raw.trimmed
         guard !text.isEmpty, !isStreaming else { return }
         error = nil
+        errorCode = nil
         let clientMessageId = clientId()
         let ctx = context
         context = nil
+        lastSent = (text, ctx)
         let lastKnown = messages.last(where: { !$0.id.hasPrefix("local-") })?.id
         sendBase = lastKnown
         endSeen = false
@@ -122,7 +130,8 @@ final class CoachChatStore {
                 // The server refused the message (owner only, bad request): nothing will be persisted.
                 self.dropPlaceholder()
                 self.phase = .idle
-                self.error = e.message
+                self.errorCode = e.code
+                self.error = Self.errorCopy(e.code) ?? e.message
             } catch {
                 // The stream died (network, timeout): the server still finishes and persists the turn.
                 await self.recover(after: lastKnown)
@@ -176,8 +185,9 @@ final class CoachChatStore {
                 m.blocks.removeAll { if case .text = $0 { return true }; return false }
                 m.blocks.insert(.text(t), at: min(first ?? m.blocks.count, m.blocks.count))
             }
-        case .status(let label, _):
+        case .status(let label, let tool):
             statusLabel = label
+            statusTool = tool
         case .block(let b):
             statusLabel = nil
             markAssistant { $0.blocks.append(b) }
@@ -193,6 +203,8 @@ final class CoachChatStore {
             statusLabel = nil
         case .error(let e):
             statusLabel = nil
+            statusTool = nil
+            errorCode = e.code
             error = Self.errorCopy(e.code) ?? e.message ?? CoachL10n.pick("Something went wrong. Try again.", "משהו השתבש. נסו שוב.")
             if e.code == "ai_off" || e.code == "budget" { Task { await self.refreshStatus() } }
         }
@@ -213,8 +225,25 @@ final class CoachChatStore {
         case "bad_request": return L("The AI service refused this request (a problem on our side). Try rephrasing.", "שירות ה-AI דחה את הבקשה (תקלה אצלנו). נסו לנסח אחרת.")
         case "refused": return L("The coach can't help with that one.", "המאמן לא יכול לעזור בזה.")
         case "network": return L("Connection lost.", "החיבור אבד.")
+        case "internal": return L("Something went wrong on the server.", "משהו השתבש בשרת.")
+        case "owner_only": return L("The coach chat is only for this server's owner.", "הצ׳אט עם המאמן זמין רק לבעלים של השרת.")
         default: return nil
         }
+    }
+
+    /// Retry: drop the failed turn's bubbles and send the same text (and context) again.
+    func retryLast() {
+        guard let last = lastSent, !isStreaming else { return }
+        if let i = messages.lastIndex(where: \.isUser), messages[i].plainText == last.text {
+            messages.removeSubrange(i...)
+        }
+        context = last.context
+        send(last.text)
+    }
+
+    func dismissError() {
+        error = nil
+        errorCode = nil
     }
 
     private func markAssistant(_ change: (inout CoachMessage) -> Void) {
@@ -246,7 +275,8 @@ final class CoachChatStore {
     func recover(after: String? = nil, maxPolls: Int = 20) async {
         guard let tid = threadId else {
             dropPlaceholder()
-            error = String(localized: "Couldn't reach the coach. Check your connection and try again.")
+            errorCode = "network"
+            error = CoachL10n.pick("Couldn't reach the coach. Check your connection and try again.", "לא הצלחנו להגיע למאמן. בדקו את החיבור ונסו שוב.")
             phase = .idle
             return
         }
@@ -262,7 +292,11 @@ final class CoachChatStore {
                 let haveReply = fresh.contains { !$0.isUser }
                 if !stillStreaming && (haveReply || polls >= 3) { break }
             } catch {
-                if polls >= 3 { self.error = String(localized: "Lost the connection. Pull down to reload the conversation."); break }
+                if polls >= 3 {
+                    self.errorCode = "network"
+                    self.error = CoachL10n.pick("Lost the connection. Pull down to reload the conversation.", "החיבור אבד. משכו למטה כדי לטעון את השיחה מחדש.")
+                    break
+                }
             }
             try? await Task.sleep(for: .seconds(2))
         }
@@ -293,15 +327,43 @@ final class CoachChatStore {
 
     /// Conversation starters for the empty state (contract §1).
     func starters(now: Date = Date()) -> [String] {
+        func L(_ en: String, _ he: String) -> String { CoachL10n.pick(en, he) }
         if context != nil {
-            return [String(localized: "How did that go vs plan?"), String(localized: "Log how it felt")]
+            return [L("What's this session for?", "בשביל מה האימון הזה?"), L("Swap it for something easier", "להחליף למשהו קל יותר"),
+                    L("Move it to another day", "להזיז ליום אחר"), L("How did that go vs plan?", "איך זה הלך מול התוכנית?")]
         }
         if Calendar.current.component(.weekday, from: now) == 1 {
-            return [String(localized: "Review my week"), String(localized: "Plan next week around my games"),
-                    String(localized: "How should I train today?")]
+            return [L("Review my week", "סכם לי את השבוע"), L("Plan next week around my games", "תכנן את השבוע הבא סביב המשחקים"),
+                    L("How should I train today?", "איך כדאי לי להתאמן היום?")]
         }
-        return [String(localized: "How should I train today?"), String(localized: "I have a game at 20:00"),
-                String(localized: "Build me a 45-min shooting workout"), String(localized: "Why is my readiness low?")]
+        return [L("How should I train today?", "איך כדאי לי להתאמן היום?"), L("I have a game at 20:00", "יש לי משחק ב-20:00"),
+                L("Build me a 45-min shooting workout", "בנה לי אימון קליעה של 45 דקות"), L("Why is my readiness low?", "למה המוכנות שלי נמוכה?")]
+    }
+
+    /// The tool chip for the status line: localized copy and a symbol per tool; the server's label otherwise.
+    static func toolChip(tool: String?, label: String?) -> (text: String, symbol: String) {
+        func L(_ en: String, _ he: String) -> String { CoachL10n.pick(en, he) }
+        switch tool ?? "" {
+        case "get_today": return (L("Reading today…", "קורא את היום…"), "sun.max")
+        case "get_plan": return (L("Checking your plan…", "בודק את התוכנית…"), "calendar")
+        case "get_load": return (L("Checking your load…", "בודק את העומס…"), "gauge.with.needle")
+        case "get_metric": return (L("Looking at your trends…", "מסתכל על המגמות…"), "chart.xyaxis.line")
+        case "get_recent_activities": return (L("Reading recent sessions…", "קורא אימונים אחרונים…"), "clock.arrow.circlepath")
+        case "get_rules": return (L("Checking the rules…", "בודק את הכללים…"), "checklist")
+        case "search_library": return (L("Searching the library…", "מחפש בספרייה…"), "magnifyingglass")
+        case "get_memory": return (L("Remembering…", "נזכר…"), "brain")
+        case "get_strength": return (L("Reading your strength training…", "קורא את אימוני הכוח…"), "dumbbell")
+        case "get_hoops_sessions": return (L("Reading your basketball sessions…", "קורא את אימוני הכדורסל…"), "basketball")
+        case "get_runs": return (L("Reading your runs…", "קורא את הריצות…"), "figure.run")
+        case "propose_lower_session": return (L("Designing a leg session…", "מתכנן אימון רגליים…"), "figure.strengthtraining.functional")
+        case "propose_change", "propose_session": return (L("Drafting a change…", "מנסח שינוי…"), "pencil.and.list.clipboard")
+        case "propose_week": return (L("Planning the week…", "מתכנן את השבוע…"), "calendar.badge.plus")
+        case "build_workout", "compose_hoops": return (L("Building the workout…", "בונה את האימון…"), "hammer")
+        case "remember": return (L("Saving that…", "שומר את זה…"), "bookmark")
+        default:
+            if let label, !label.isEmpty, !CoachL10n.isHebrew { return (label, "sparkles") }
+            return (L("Working…", "עובד על זה…"), "sparkles")
+        }
     }
 }
 
