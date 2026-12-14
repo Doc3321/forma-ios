@@ -2531,6 +2531,10 @@ private struct OBReveal: View {
         case "volume_baseline":
             return L("You ran \(km("longestKm")) \(unit) recently, so running starts from \(km("baselineKm")) \(unit) a week (not the \(km("recentKm")) average), up to \(km("budgetKm")) this week",
                      "רצת לאחרונה \(km("longestKm")) \(unit), אז הריצה מתחילה מ-\(km("baselineKm")) \(unit) בשבוע (לא מהממוצע של \(km("recentKm"))), ועד \(km("budgetKm")) השבוע")
+        case "load_baseline":
+            let declared = p["declaredLoad"]?.number?.clean ?? "–", logged = p["loggedLoad"]?.number?.clean ?? "–"
+            return L("Load baseline: your declared training week (\(declared)), because your logged history is incomplete (\(logged) a week logged). The week grows from there",
+                     "בסיס העומס: שבוע האימונים שהגדרת (\(declared)), כי ההיסטוריה שנרשמה חלקית (נרשמו \(logged) בשבוע). השבוע נבנה משם")
         case "one_leg_session":
             return L("1 leg session this week: your legs already get running and basketball load", "אימון רגליים אחד השבוע: הרגליים כבר מקבלות עומס מהריצה ומהכדורסל")
         case "upper_owner":
