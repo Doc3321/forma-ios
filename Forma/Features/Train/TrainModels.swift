@@ -625,8 +625,16 @@ enum TrainDates {
         return DateOnly.string(n)
     }
 
-    /// The Sunday that starts `day`'s week (the plan's week).
+    /// The Monday that starts `day`'s week: ISO weeks run Monday–Sunday, like the coach plan's weeks.
     static func weekStart(_ day: String) -> String {
+        guard let d = DateOnly.parse(day) else { return day }
+        let weekday = Calendar(identifier: .gregorian).component(.weekday, from: d) // 1 = Sunday … 7 = Saturday
+        return addDays(day, -((weekday + 5) % 7))                                   // Mon → 0 … Sun → 6
+    }
+
+    /// The Sunday that keys a flexible ("any day this week") schedule session: the server's ScheduleMath.FlexWeek,
+    /// sent back as the unplaced item's `plannedFor`. Not the displayed week (that's `weekStart`, Monday).
+    static func flexWeek(_ day: String) -> String {
         guard let d = DateOnly.parse(day) else { return day }
         let weekday = Calendar(identifier: .gregorian).component(.weekday, from: d) // 1 = Sunday
         return addDays(day, -(weekday - 1))

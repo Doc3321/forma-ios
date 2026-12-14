@@ -110,7 +110,7 @@ private enum TrainDemo {
     static var calendar: String {
         let start = TrainDates.weekStart(DateOnly.today)
         let todayOffset = (0..<7).first { TrainDates.addDays(start, $0) == DateOnly.today } ?? 0
-        func off(_ weekday: Int) -> Int { weekday - todayOffset }   // weekday 0 = Sunday
+        func off(_ weekday: Int) -> Int { weekday - 1 - todayOffset }   // weekday 1 = Monday … 7 = Sunday (weeks start Monday)
         return "[" + [
             item(off(1), name: "Upper A", type: "Strength", entry: "en1", template: "t-upper-a", workoutId: off(1) < 0 ? "w1" : nil, minutes: 60),
             item(off(2), name: "Team practice", type: "Basketball", entry: "en2", template: nil, hoopsKind: "TeamPractice", minutes: 120),

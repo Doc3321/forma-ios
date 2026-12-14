@@ -177,7 +177,7 @@ struct TodayView: View {
             let sport = item.sport
             let minutes = item.minutes ?? item.plannedMinutes
             TodayHeroShell(sport: sport, eyebrow: String(localized: "Today's plan") + " · " + sport.label, title: item.name,
-                           meta: minutes.map { String(localized: "\(Int($0.rounded())) min") }) {
+                           meta: minutes.map { String(localized: "\(Int($0.rounded())) min") }, openPlan: { TodayPlanLink.open() }) {
                 HStack(spacing: 10) {
                     Button { start(item) } label: {
                         heroButtonLabel(item.state == "inProgress" ? String(localized: "Resume") : sport.startLabel)
@@ -207,12 +207,14 @@ struct TodayView: View {
             }
         } else if !done.isEmpty {
             Card {
-                HStack(spacing: 12) {
-                    Image(systemName: "checkmark").font(.title3.weight(.heavy)).foregroundStyle(.white)
-                        .frame(width: 44, height: 44).background(Theme.ok, in: .circle)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Done for today").font(.title3.weight(.bold))
-                        Text("Nice work. Everything planned for today is complete.").font(.subheadline).foregroundStyle(.secondary)
+                planLink {
+                    HStack(spacing: 12) {
+                        Image(systemName: "checkmark").font(.title3.weight(.heavy)).foregroundStyle(.white)
+                            .frame(width: 44, height: 44).background(Theme.ok, in: .circle)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Done for today").font(.title3.weight(.bold))
+                            Text("Nice work. Everything planned for today is complete.").font(.subheadline).foregroundStyle(.secondary)
+                        }
                     }
                 }
                 ForEach(done) { i in
@@ -237,19 +239,39 @@ struct TodayView: View {
             }
         } else {
             Card {
-                HStack(alignment: .top, spacing: 12) {
-                    if isRestDay {
-                        Image(systemName: "moon.fill").foregroundStyle(.secondary)
-                            .frame(width: 44, height: 44).background(Color(.tertiarySystemFill), in: .circle)
-                    }
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(isRestDay ? "Rest day" : "What are we doing today?").font(.title2.weight(.bold))
-                        Text(isRestDay ? "Recovery counts too. Or pick something light." : "Nothing planned. Pick a sport and go.")
-                            .font(.subheadline).foregroundStyle(.secondary)
+                planLink {
+                    HStack(alignment: .top, spacing: 12) {
+                        if isRestDay {
+                            Image(systemName: "moon.fill").foregroundStyle(.secondary)
+                                .frame(width: 44, height: 44).background(Color(.tertiarySystemFill), in: .circle)
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(isRestDay ? "Rest day" : "What are we doing today?").font(.title2.weight(.bold))
+                            Text(isRestDay ? "Recovery counts too. Or pick something light." : "Nothing planned. Pick a sport and go.")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
                     }
                 }
             }
         }
+    }
+
+    /// A card header that opens the Plan tab (the week's calendar), with a small glass calendar glyph as the cue.
+    private func planLink<L: View>(@ViewBuilder _ label: () -> L) -> some View {
+        Button { TodayPlanLink.open() } label: {
+            HStack(alignment: .top, spacing: 8) {
+                label()
+                Spacer(minLength: 0)
+                Image(systemName: "calendar").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                    .padding(8).glassEffect(.regular.interactive(), in: .circle)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(Text(TodayPlanLink.hint))
+        .accessibilityAction(named: Text(TodayPlanLink.actionName)) { TodayPlanLink.open() }
     }
 
     /// A planned (or missed) schedule session not started yet can be marked missed in one tap.
@@ -309,13 +331,30 @@ private struct TodayHeroShell<Content: View>: View {
     let eyebrow: String
     let title: String
     let meta: String?
+    /// When set, the eyebrow / title / meta block is a button that opens the week plan (the inner buttons keep their own actions).
+    var openPlan: (() -> Void)? = nil
     @ViewBuilder var content: Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(eyebrow.uppercased()).font(.footnote.weight(.semibold)).foregroundStyle(.white.opacity(0.8))
-            Text(title).font(.title.weight(.bold)).foregroundStyle(.white).lineLimit(2)
-            if let meta { Text(meta).font(.subheadline).foregroundStyle(.white.opacity(0.85)) }
+            if let openPlan {
+                Button(action: openPlan) {
+                    HStack(alignment: .top, spacing: 8) {
+                        header
+                        Spacer(minLength: 0)
+                        Image(systemName: "calendar").font(.subheadline.weight(.semibold)).foregroundStyle(.white.opacity(0.85))
+                            .padding(8).glassEffect(.regular.interactive(), in: .circle)
+                            .accessibilityHidden(true)
+                    }
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .combine)
+                .accessibilityHint(Text(TodayPlanLink.hint))
+                .accessibilityAction(named: Text(TodayPlanLink.actionName), openPlan)
+            } else {
+                header
+            }
             VStack(spacing: 10) { content }.padding(.top, 14)
         }
         .padding(20)
@@ -329,6 +368,26 @@ private struct TodayHeroShell<Content: View>: View {
         .clipShape(.rect(cornerRadius: 26, style: .continuous))
         .shadow(color: sport.color.opacity(0.3), radius: 12, y: 6)
     }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(eyebrow.uppercased()).font(.footnote.weight(.semibold)).foregroundStyle(.white.opacity(0.8))
+            Text(title).font(.title.weight(.bold)).foregroundStyle(.white).lineLimit(2)
+            if let meta { Text(meta).font(.subheadline).foregroundStyle(.white.opacity(0.85)) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Today → the Plan tab (the week's calendar).
+@MainActor
+enum TodayPlanLink {
+    static func open() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        AppTabs.shared.selected = "plan"
+    }
+    static var hint: String { CoachL10n.pick("Opens this week's plan", "פותח את התוכנית של השבוע") }
+    static var actionName: String { CoachL10n.pick("Week plan", "תוכנית השבוע") }
 }
 
 // MARK: - Quick actions
@@ -367,7 +426,8 @@ private struct TodayWeekStrip: View {
     let trainingWeek: TodayDashboard.TrainingWeek?
 
     var body: some View {
-        NavigationLink { MoveView() } label: {
+        // Opens the Plan tab: the whole week, day by day.
+        Button { TodayPlanLink.open() } label: {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("This week").font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
@@ -384,8 +444,10 @@ private struct TodayWeekStrip: View {
             }
             .padding(.horizontal, 16).padding(.vertical, 14)
             .background(.background.secondary, in: .rect(cornerRadius: 22, style: .continuous))
+            .contentShape(.rect(cornerRadius: 22, style: .continuous))
         }
         .buttonStyle(.plain)
+        .accessibilityHint(Text(TodayPlanLink.hint))
     }
 
     private func colors(_ d: TodayDashboard.WeekDay) -> [Color] {

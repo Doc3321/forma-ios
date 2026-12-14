@@ -62,7 +62,11 @@ struct TrainCalendarView: View {
     @State private var schedules = Resource<[TrainSchedule]>("/api/training/schedules")
     @State private var reschedule = Resource<TrainProposal>(TrainRescheduleAPI.proposalPath)
 
-    init() {
+    /// True when this is the root of the Plan tab (titled "Plan" rather than "Calendar").
+    private let planTab: Bool
+
+    init(planTab: Bool = false) {
+        self.planTab = planTab
         let start = TrainDates.weekStart(DateOnly.today)
         _items = State(initialValue: Resource(TrainCalendarAPI.path(from: start, to: TrainDates.addDays(start, 6))))
     }
@@ -74,12 +78,14 @@ struct TrainCalendarView: View {
         let counted = list.filter(\.counts)
         let done = counted.filter(\.isDone).count
         let active = (schedules.value ?? []).filter(\.isActive)
+        // Coach-plan users already have a week (coach sessions and games): don't nag them to set up a schedule.
+        let hasCoachPlan = list.contains { $0.source == "plan" || $0.source == "game" }
         ScrollViewReader { proxy in
             List {
                 if let p = reschedule.value, !p.moves.isEmpty {
                     Section { TrainRescheduleBanner(proposal: p) }
                 }
-                if schedules.value != nil && active.isEmpty {
+                if schedules.value != nil && active.isEmpty && items.value != nil && !hasCoachPlan {
                     Section {
                         VStack(alignment: .leading, spacing: 6) {
                             Label("No weekly plan yet", systemImage: "calendar").font(.headline)
@@ -154,7 +160,7 @@ struct TrainCalendarView: View {
             }
             .listStyle(.insetGrouped)
         }
-        .navigationTitle("Calendar")
+        .navigationTitle(planTab ? CoachL10n.pick("Plan", "תוכנית") : String(localized: "Calendar"))
         .toolbar {
             if !active.isEmpty {
                 ToolbarItem(placement: .primaryAction) {
@@ -501,7 +507,8 @@ struct TrainWeekPlanSection: View {
                 } else {
                     ForEach(dayItems) { TrainPlanRow(item: $0) }
                 }
-                ForEach(list.filter { $0.isUnplaced && $0.plannedFor == weekStart }) { TrainPlanRow(item: $0) }
+                // Flexible sessions are keyed by the server's Sunday "flex week", not the Monday display week.
+                ForEach(list.filter { $0.isUnplaced && $0.plannedFor == TrainDates.flexWeek(DateOnly.today) }) { TrainPlanRow(item: $0) }
             } else if let e = items.error {
                 Text(e).font(.footnote).foregroundStyle(Theme.urgent)
             }

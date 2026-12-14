@@ -12,7 +12,7 @@ final class ScreenshotTests: XCTestCase {
     }
 
     func test01_Tabs() {
-        for (i, tab) in ["today", "move", "food", "more"].enumerated() {
+        for (i, tab) in ["today", "plan", "move", "food", "more"].enumerated() {
             let app = XCUIApplication()
             app.launchArguments = ["-demo"]
             app.launchEnvironment["FORMA_TAB"] = tab
@@ -31,6 +31,6 @@ final class ScreenshotTests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 10))
         sleep(3)
-        shot(app, "05-today-dark")
+        shot(app, "06-today-dark")
     }
 }

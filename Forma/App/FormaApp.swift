@@ -30,17 +30,29 @@ final class Session {
     func load() async { me = try? await API.shared.get("/api/auth/me", as: Me.self) }
 }
 
+/// The selected tab, shared so any screen can switch tabs (e.g. Today's week card opens Plan).
+/// Values: "today", "plan", "move" (Train), "food", "more".
+@MainActor @Observable
+final class AppTabs {
+    static let shared = AppTabs()
+    var selected = Config.demo ? (ProcessInfo.processInfo.environment["FORMA_TAB"] ?? "today") : "today"
+}
+
 struct RootView: View {
     @State private var signedIn = API.shared.hasSession
-    @State private var tab = Config.demo ? (ProcessInfo.processInfo.environment["FORMA_TAB"] ?? "today") : "today"
+    @State private var tabs = AppTabs.shared
     @State private var pushRouter = PushRouter.shared
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
         Group {
             if signedIn {
-                TabView(selection: $tab) {
+                TabView(selection: $tabs.selected) {
                     Tab("Today", systemImage: "sun.max", value: "today") { NavigationStack { TodayView() } }
+                    // What's today, then what's this week (the coach plan's Monday–Sunday week), then the do/log tabs.
+                    Tab(CoachL10n.pick("Plan", "תוכנית"), systemImage: "calendar", value: "plan") {
+                        NavigationStack { TrainCalendarView(planTab: true) }
+                    }
                     Tab("Train", systemImage: "figure.run", value: "move") { NavigationStack { MoveView() } }
                     Tab("Food", systemImage: "fork.knife", value: "food") { NavigationStack { FoodView() } }
                     Tab("More", systemImage: "square.grid.2x2", value: "more") { NavigationStack { MoreView() } }
@@ -50,7 +62,7 @@ struct RootView: View {
                 .overlay(alignment: .bottomTrailing) { CoachFloatingButton() }
                 .task { await Session.shared.load(); await PushRegistrar.shared.start(); await HealthSync.shared.syncIfAllowed() }
                 // A tapped push opens its screen from the Today tab.
-                .onChange(of: pushRouter.pending) { if pushRouter.pending != nil { tab = "today" } }
+                .onChange(of: pushRouter.pending) { if pushRouter.pending != nil { tabs.selected = "today" } }
             } else {
                 LoginView { withAnimation { signedIn = true } }
             }
