@@ -34,6 +34,8 @@ struct TodayNotificationsView: View {
                     Section { ForEach(earlierItems) { n in row(n) } } header: { Text("Earlier") }
                 }
             }
+            // Is push reaching this iPhone, and why not; plus the test button.
+            NotificationStatusSection()
         }
         .listStyle(.insetGrouped)
         .navigationTitle("Notifications")
@@ -73,7 +75,11 @@ private struct TodayNotificationRow: View {
         case "FriendAccepted": ("person.2.fill", Theme.accent)
         case "ChallengeInvite", "ChallengeFinished": ("trophy.fill", Theme.run)
         case "PersonalRecord": ("medal.fill", Theme.strength)
-        case "CoachAdjustment": ("sparkles", Theme.food)
+        case "CoachAdjustment", "CoachProposal": ("sparkles", Theme.food)
+        case "SessionReminder": ("alarm.fill", Theme.run)
+        case "MorningBrief": ("sun.max.fill", Theme.strength)
+        case "WeeklyReview": ("calendar", Theme.accent)
+        case "Test": ("bell.badge.fill", Theme.accent)
         default: ("bell.fill", .secondary)
         }
     }

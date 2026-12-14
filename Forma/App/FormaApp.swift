@@ -55,7 +55,16 @@ struct RootView: View {
         }
         .overlay { ToastOverlay() }
         .onReceive(NotificationCenter.default.publisher(for: .formaSignedOut)) { _ in if !Config.demo { withAnimation { signedIn = false } } }
-        .onChange(of: phase) { if phase == .active && signedIn { Task { await HealthSync.shared.syncIfAllowed() } } }
+        // Back in the foreground: pick up a notification permission granted in Settings meanwhile, and re-send the token
+        // (APNs hands out the same token again unless it rotated; the server upserts it).
+        .onChange(of: phase) {
+            if phase == .active && signedIn {
+                Task {
+                    await PushRegistrar.shared.start()
+                    await HealthSync.shared.syncIfAllowed()
+                }
+            }
+        }
     }
 }
 

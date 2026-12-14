@@ -3,7 +3,7 @@ import UIKit
 
 /// Where Today can send you. Only other areas' entry screens are linked (by their public names).
 enum TodayRoute: String, Hashable, Identifiable {
-    case move, food, run, hoops, body, steps, photos, notifications
+    case move, food, run, hoops, body, steps, photos, notifications, coach
     var id: String { rawValue }
 
     @MainActor @ViewBuilder var view: some View {
@@ -16,6 +16,7 @@ enum TodayRoute: String, Hashable, Identifiable {
         case .steps: BodyStepsView()
         case .photos: BodyPhotosView()
         case .notifications: TodayNotificationsView()
+        case .coach: CoachView()
         }
     }
 
@@ -27,6 +28,7 @@ enum TodayRoute: String, Hashable, Identifiable {
         if path.hasPrefix("/body/photos") { return .photos }
         if path.hasPrefix("/body") { return .body }
         if path.hasPrefix("/notifications") { return .notifications }
+        if path.hasPrefix("/coach") { return .coach }
         if path.hasPrefix("/food") { return .food }
         if path.hasPrefix("/run") { return .run }
         if path.hasPrefix("/hoops") { return .hoops }

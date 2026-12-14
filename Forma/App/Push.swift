@@ -17,8 +17,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     }
 
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
-        // Simulator, no network, or the push entitlement missing from the build. Retried on the next launch.
+        // Simulator, no network, or the push entitlement missing from the build. Retried on the next launch or foreground;
+        // the Notifications screen shows the reason meanwhile.
         print("FORMA push: registration failed: \(error.localizedDescription)")
+        UserDefaults.standard.set(error.localizedDescription, forKey: PushRegistrar.registrationErrorKey)
     }
 
     /// Server pushes show as a banner even with FORMA open. The app's own local notifications (rest timer,
@@ -48,16 +50,29 @@ final class PushRouter {
 
 /// Registers this iPhone for push with the FORMA server.
 ///
-/// States: not asked → (prompt once, at sign-in) → allowed: register with APNs on every launch and send the token
-/// to the server / denied: do nothing, never prompt again (the user can turn it on in Settings, and the next launch
-/// picks that up). Sign-out removes the token from the server before the session ends.
+/// States: not asked → (prompt once, at sign-in) → allowed: register with APNs on every launch and every return to the
+/// foreground, and send the token to the server / denied: do nothing, never prompt again (the user can turn it on in
+/// Settings; the next foreground picks that up). Sign-out removes the token from the server before the session ends.
 @MainActor
 final class PushRegistrar {
     static let shared = PushRegistrar()
 
+    nonisolated static let registrationErrorKey = "push.registrationError"
+
     private enum Key {
         static let token = "push.apnsToken"
         static let serverReminders = "push.serverReminders"
+        static let serverStatus = "push.serverStatus"
+        static let uploadError = "push.uploadError"
+    }
+
+    /// What the server said about iPhone push at the last registration: "ok", "not_configured", "incomplete", "invalid_key".
+    nonisolated static var serverStatus: String? { UserDefaults.standard.string(forKey: Key.serverStatus) }
+    /// This phone's token as last sent to the server (nil: never registered).
+    nonisolated static var registeredToken: String? { UserDefaults.standard.string(forKey: Key.token) }
+    /// Why the last registration didn't happen (APNs refused, or the upload to FORMA failed); nil when it worked.
+    nonisolated static var lastProblem: String? {
+        UserDefaults.standard.string(forKey: registrationErrorKey) ?? UserDefaults.standard.string(forKey: Key.uploadError)
     }
 
     #if DEBUG
@@ -72,7 +87,7 @@ final class PushRegistrar {
 
     private struct Register: Encodable { let token: String; let environment: String }
     private struct Unregister: Encodable { let token: String }
-    private struct Registered: Decodable { let enabled: Bool }
+    private struct Registered: Decodable { let enabled: Bool; let status: String? }
 
     /// After sign-in and on every launch while signed in.
     func start() async {
@@ -96,19 +111,22 @@ final class PushRegistrar {
     /// The device token from APNs (it can change; the server upserts it).
     func upload(token: String) async {
         guard !Config.demo, API.shared.hasSession else { return }
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: Self.registrationErrorKey)
         do {
             let result = try await API.shared.post("/api/notifications/push/apns/register",
                                                    Register(token: token, environment: Self.environment), as: Registered.self)
-            UserDefaults.standard.set(token, forKey: Key.token)
+            defaults.set(token, forKey: Key.token)
+            defaults.set(result.status ?? (result.enabled ? "ok" : "not_configured"), forKey: Key.serverStatus)
+            defaults.removeObject(forKey: Key.uploadError)
             let wasServer = Self.serverDeliversReminders
-            UserDefaults.standard.set(result.enabled, forKey: Key.serverReminders)
-            if result.enabled {
-                // Server reminders follow the stored time zone; keep it the phone's.
-                try? await API.shared.put("/api/nutrition/preferences", FoodPreferencesPayload(timeZone: TimeZone.current.identifier))
-                if !wasServer { await FoodReminders.clear() }
-            }
+            defaults.set(result.enabled, forKey: Key.serverReminders)
+            // Reminders and the coach's notifications follow the stored time zone; keep it the phone's.
+            try? await API.shared.put("/api/nutrition/preferences", FoodPreferencesPayload(timeZone: TimeZone.current.identifier))
+            if result.enabled, !wasServer { await FoodReminders.clear() }
         } catch {
-            // Offline or server error: try again next launch. Local reminders keep working meanwhile.
+            // Offline or server error: try again on the next foreground. Local reminders keep working meanwhile.
+            defaults.set(error.localizedDescription, forKey: Key.uploadError)
         }
     }
 
@@ -121,5 +139,8 @@ final class PushRegistrar {
         }
         defaults.removeObject(forKey: Key.token)
         defaults.removeObject(forKey: Key.serverReminders)
+        defaults.removeObject(forKey: Key.serverStatus)
+        defaults.removeObject(forKey: Key.uploadError)
+        defaults.removeObject(forKey: Self.registrationErrorKey)
     }
 }
