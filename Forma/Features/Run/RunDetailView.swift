@@ -2,7 +2,7 @@ import Charts
 import SwiftUI
 
 /// Run detail (web: app/(app)/run/[id]/page.tsx): hero distance, metrics, MapKit route, plan link with pace
-/// feedback, splits, pace and elevation charts, heart-rate zones, notes, edit and delete.
+/// feedback, work intervals with a share card (reps only), splits, pace and elevation charts, heart-rate zones, notes, edit and delete.
 struct RunDetailView: View {
     let runId: String
     @State private var run: Resource<RunActivity>
@@ -76,6 +76,7 @@ struct RunDetailView: View {
             if points.count > 1 { RunRouteMap(points: points, height: 260) }
             if let link = r.planLink { planLink(link) }
             if r.planLink != nil { RunAnalysisLoader(runId: r.id) }
+            RunIntervalsSection(runId: r.id, points: points)
             RunEffortsCard(runId: r.id)
             RunSegmentsOnRunCard(runId: r.id)
             if !r.splitList.isEmpty { RunSplitsCard(splits: r.splitList) }
