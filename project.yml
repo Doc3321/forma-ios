@@ -12,6 +12,8 @@ settings:
     CURRENT_PROJECT_VERSION: "1"
     DEVELOPMENT_TEAM: "$(FORMA_TEAM_ID)"
     FORMA_HOST: ""
+    # Meta (Facebook) App ID for Instagram "Sharing to Stories" (public, not a secret); empty = copy-and-paste fallback.
+    FORMA_FACEBOOK_APP_ID: ""
     CODE_SIGN_STYLE: Automatic
     TARGETED_DEVICE_FAMILY: "1"
     ENABLE_USER_SCRIPT_SANDBOXING: YES
@@ -46,6 +48,10 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         NSSupportsLiveActivities: true
         FormaBaseURL: https://$(FORMA_HOST)
+        FacebookAppID: "$(FORMA_FACEBOOK_APP_ID)"
+        LSApplicationQueriesSchemes: [instagram-stories, instagram]
+        # Share-sticker display face (Design/Fonts, SIL OFL 1.1).
+        UIAppFonts: [BarlowCondensed-SemiBold.ttf, BarlowCondensed-Bold.ttf, BarlowCondensed-ExtraBold.ttf]
     entitlements:
       path: Forma/Forma.entitlements
       properties:

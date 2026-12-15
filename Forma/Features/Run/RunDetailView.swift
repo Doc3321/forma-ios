@@ -9,6 +9,7 @@ struct RunDetailView: View {
     @State private var confirmDelete = false
     @State private var creatingSegment = false
     @State private var share: RunShareFile?
+    @State private var sharingRun = false
     @Environment(\.dismiss) private var dismiss
 
     init(runId: String) {
@@ -32,6 +33,11 @@ struct RunDetailView: View {
         .toolbar {
             if let r = run.value {
                 ToolbarItem(placement: .topBarTrailing) {
+                    Button { sharingRun = true } label: { Image(systemName: "square.and.arrow.up") }
+                        .accessibilityLabel(CoachL10n.pick("Share run", "שיתוף הריצה"))
+                        .accessibilityIdentifier("run.share")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     CoachAskButton(context: CoachChatContext(activityId: r.id,
                                                              label: "\(r.startedAt.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))) · Run \(r.distanceKm.clean) km"))
                 }
@@ -53,6 +59,9 @@ struct RunDetailView: View {
         }
         .live(run, every: 60)
         .runShareSheet($share)
+        .sheet(isPresented: $sharingRun) {
+            if let r = run.value { RunShareView(run: r, points: RunTrack.parse(r.trackJson)) }
+        }
         .sheet(isPresented: $creatingSegment) { if let r = run.value { RunCreateSegmentSheet(run: r) } }
         .confirmationDialog("Delete this run?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
@@ -76,7 +85,7 @@ struct RunDetailView: View {
             if points.count > 1 { RunRouteMap(points: points, height: 260) }
             if let link = r.planLink { planLink(link) }
             if r.planLink != nil { RunAnalysisLoader(runId: r.id) }
-            RunIntervalsSection(runId: r.id, points: points)
+            RunIntervalsSection(runId: r.id, run: r, points: points)
             RunEffortsCard(runId: r.id)
             RunSegmentsOnRunCard(runId: r.id)
             if !r.splitList.isEmpty { RunSplitsCard(splits: r.splitList) }
