@@ -13,6 +13,9 @@ struct MoreView: View {
     @State private var signingOut = false
     @State private var enablingHealth = false
     @State private var coach = CoachAvailability.shared
+    @State private var setup = CoachSetupStatus.shared
+    @State private var setupOpen = false
+    @State private var newGoal = false
 
     var body: some View {
         List {
@@ -73,6 +76,27 @@ struct MoreView: View {
                 Text("Steps, workouts and weight from Apple Health (iPhone and Watch) flow into FORMA; finished FORMA sessions are saved back.")
             }
 
+            if coach.available {
+                Section {
+                    Button { setupOpen = true } label: {
+                        MoreIconRowPlain(title: setup.onboarded == false ? CoachL10n.pick("Finish setting up your plan", "לסיים להגדיר את התוכנית") : CoachL10n.pick("Redo setup", "להגדיר מחדש"),
+                                    symbol: setup.onboarded == false ? "sparkles" : "arrow.counterclockwise", tint: CoachStyle.accent)
+                    }
+                    .foregroundStyle(.primary)
+                    .accessibilityIdentifier("more.redoSetup")
+                    Button { newGoal = true } label: {
+                        MoreIconRowPlain(title: CoachL10n.pick("New goal", "מטרה חדשה"), symbol: "target", tint: Theme.accent)
+                    }
+                    .foregroundStyle(.primary)
+                    .accessibilityIdentifier("more.newGoal")
+                } header: {
+                    Text(CoachL10n.pick("Your plan", "התוכנית שלך"))
+                } footer: {
+                    Text(CoachL10n.pick("Redo setup starts from your current answers; nothing changes until you confirm the new plan.",
+                                        "ההגדרה מחדש מתחילה מהתשובות הנוכחיות; שום דבר לא משתנה עד שמאשרים את התוכנית החדשה."))
+                }
+            }
+
             Section("Settings") {
                 NavigationLink { MoreProfileView() } label: { MoreIconRow(title: "Profile & goals", symbol: "person.crop.circle", tint: Theme.accent) }
                 NavigationLink { MoreTrainingPrefsView() } label: { MoreIconRow(title: "Training suggestions", symbol: "chart.line.uptrend.xyaxis", tint: Theme.strength) }
@@ -98,6 +122,11 @@ struct MoreView: View {
             }
         }
         .navigationTitle("More")
+        .fullScreenCover(isPresented: $setupOpen, onDismiss: { Task { await setup.load() } }) {
+            CoachOnboardingView(redo: setup.onboarded == true) { Task { await setup.load() } }
+        }
+        .sheet(isPresented: $newGoal) { NewGoalFlow { Task { await setup.load() } } }
+        .task { await setup.load() }
         .live(every: 60) {
             await profile.load()
             await access.load()

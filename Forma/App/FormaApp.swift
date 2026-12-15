@@ -43,9 +43,9 @@ struct RootView: View {
     @State private var tabs = AppTabs.shared
     @State private var pushRouter = PushRouter.shared
     @Environment(\.scenePhase) private var phase
-    /// A new account opens the coach setup once, right after signing in (later it's on the Coach screen and in its settings).
+    /// Every account that hasn't set up its plan (and hasn't chosen "Skip setup") gets the setup right after signing in, on
+    /// any device; the answer comes from the server per account (OnboardingGate), never from a device-wide flag.
     @State private var firstSetup = false
-    @AppStorage("coach.firstSetupShown") private var firstSetupShown = false
 
     var body: some View {
         Group {
@@ -66,10 +66,16 @@ struct RootView: View {
                 .task {
                     await Session.shared.load()
                     await openFirstSetupIfNeeded()
-                    await PushRegistrar.shared.start()
+                    // The setup asks for notifications on its own screen (with context); otherwise ask now.
+                    if !firstSetup { await PushRegistrar.shared.start() }
                     await HealthSync.shared.syncIfAllowed()
                 }
-                .fullScreenCover(isPresented: $firstSetup) { CoachOnboardingView(redo: false) {} }
+                .fullScreenCover(isPresented: $firstSetup, onDismiss: {
+                    Task {
+                        await PushRegistrar.shared.start()
+                        await CoachSetupStatus.shared.load()
+                    }
+                }) { CoachOnboardingView(redo: false) {} }
                 // A tapped push opens its screen from the Today tab.
                 .onChange(of: pushRouter.pending) { if pushRouter.pending != nil { tabs.selected = "today" } }
             } else {
@@ -77,11 +83,16 @@ struct RootView: View {
             }
         }
         .overlay { ToastOverlay() }
-        .onReceive(NotificationCenter.default.publisher(for: .formaSignedOut)) { _ in if !Config.demo { withAnimation { signedIn = false } } }
+        .onReceive(NotificationCenter.default.publisher(for: .formaSignedOut)) { _ in
+            // The next account starts clean: its own setup state and goal.
+            CoachSetupStatus.shared.onboarded = nil
+            CoachSetupStatus.shared.goal = nil
+            if !Config.demo { withAnimation { signedIn = false } }
+        }
         // Back in the foreground: pick up a notification permission granted in Settings meanwhile, and re-send the token
         // (APNs hands out the same token again unless it rotated; the server upserts it).
         .onChange(of: phase) {
-            if phase == .active && signedIn {
+            if phase == .active && signedIn && !firstSetup {
                 Task {
                     await PushRegistrar.shared.start()
                     await HealthSync.shared.syncIfAllowed()
@@ -90,11 +101,11 @@ struct RootView: View {
         }
     }
 
-    /// First run on this device for an account whose coach isn't set up yet: open the setup (once; "later" is always possible).
+    /// An account whose plan isn't set up and that didn't skip the setup: open it (it resumes a half-finished draft).
     private func openFirstSetupIfNeeded() async {
-        guard !firstSetupShown, !Config.demo, let settings = try? await CoachAPI.settings() else { return }
-        firstSetupShown = true
-        if !settings.onboarded { firstSetup = true }
+        guard !Config.demo, let settings = try? await CoachAPI.settings() else { return }
+        CoachSetupStatus.shared.onboarded = settings.onboarded
+        if OnboardingGate.shouldOpen(settings) { firstSetup = true }
     }
 }
 

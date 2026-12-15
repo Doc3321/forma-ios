@@ -300,17 +300,15 @@ struct OnboardingAnswers: Sendable {
 // MARK: - Flow
 
 enum OnboardingStep: String, CaseIterable, Sendable {
-    case welcome, found, goals, race, sports, experience, fitness, schedule, hoops
+    // One question per screen, in the order asked (the raw values are the autosaved step names, shared with the web flow).
+    case welcome, found, goals, activities, lead, experience, race, fitness, sports, schedule
+    case length = "session_length"
+    case hoops
     case longDay = "long_day"
-    case body, gym, style, notify, reveal
+    case body, gym, style, notify, connect, reveal
 
-    /// Steps with a sensible default the athlete can skip (web: SKIPPABLE). Goals, race, sports and schedule need an answer.
-    var skippable: Bool {
-        switch self {
-        case .found, .experience, .fitness, .hoops, .longDay, .body, .gym, .style, .notify: true
-        default: false
-        }
-    }
+    /// Every question can be skipped: a step that needs an answer gets a neutral default instead (see `applyDefaults`).
+    var skippable: Bool { self != .welcome && self != .reveal }
 }
 
 @MainActor @Observable
@@ -341,6 +339,13 @@ final class CoachOnboardingModel {
     var stashedWeekly: [JSONValue] = []
     /// The athlete (or their saved settings) chose a strength split, so the ≥4-sessions upper/lower default isn't applied.
     var splitTouched = false
+    /// The "building your plan" animation has played on the reveal (it holds the first preview back for ~2 s so the athlete
+    /// sees what the coach weighs; later previews just update in place).
+    var revealReady = false
+    /// The activities were picked by the athlete (or a saved/draft answer), so entering the step doesn't seed them from the goals.
+    var activitiesTouched = false
+    /// The active goal (from "New goal"), used to start a first-time setup from it.
+    var goal: CoachActiveGoal?
 
     /// The games sent with the preview and commit: from today on, one per date+time, only while basketball is in the plan.
     var gamesToSend: [OnboardingGame]? {
@@ -393,11 +398,24 @@ final class CoachOnboardingModel {
             case .fitness: a.sessions("run") > 0 || a.goalStack.contains("race")
             case .longDay: a.sessions("run") > 0 || a.sessions("ride") > 0 || a.goalStack.contains("race")
             case .experience: ["basketball", "run", "strength", "ride"].contains { a.sessions($0) > 0 }
+            // "Here's what we found" only when there's watch data to show (most new athletes have none).
+            case .found: hasFoundData
+            // The lead activity only matters once there's more than one.
+            case .lead: OnboardingAnswers.sports.filter { a.sessions($0) > 0 }.count > 1
             default: true
             }
         }
     }
     var index: Int { steps.firstIndex(of: step) ?? 0 }
+
+    /// The next / previous shown step in flow order, also when the current one just stopped being shown (e.g. the race step after
+    /// the race goal was dropped by skipping it).
+    private func neighbour(_ forward: Bool) -> OnboardingStep? {
+        let order = OnboardingStep.allCases
+        guard let at = order.firstIndex(of: step) else { return nil }
+        let shown = steps
+        return forward ? shown.first { order.firstIndex(of: $0)! > at } : shown.last { order.firstIndex(of: $0)! < at }
+    }
 
     /// Watch data was found (Garmin is owner-only; friends usually have none).
     var hasFoundData: Bool {
@@ -456,6 +474,10 @@ final class CoachOnboardingModel {
             let draft = redo ? nil : state.progress
             self.redo = redo
             a = OnboardingAnswers(layers: [settings.values, draft?.answers])
+            activitiesTouched = settings.onboarded || draft?.answers["sport_mix"] != nil
+            // A first-time setup started after "New goal": the goal leads.
+            goal = try? await CoachAPI.goal()
+            if !settings.onboarded, draft?.answers["goal_stack"] == nil, let g = goal { seed(from: g) }
             prefill(touched: Set((draft?.answers.keys).map(Array.init) ?? []).union(settings.onboarded ? Set(settings.values.keys) : []))
             splitTouched = (settings.onboarded && settings.values["strength_split"] != nil) || draft?.answers["strength_split"] != nil
             weeklyGames = !(a.v["team_games"]?.array ?? []).isEmpty
@@ -500,9 +522,100 @@ final class CoachOnboardingModel {
         }
     }
 
+    /// The goal from "New goal" as the setup's first goal (and the race, for a run goal).
+    private func seed(from g: CoachActiveGoal) {
+        a.set("goal_stack", .array([.string(g.coachGoal)]))
+        if g.goal.kind == "run", let km = g.goal.distanceKm {
+            a.set("race_target", .object(["distanceKm": .number(km), "date": .string(g.goal.date),
+                                         "targetSeconds": g.goal.targetSeconds.map { .number(Double($0)) } ?? .null]))
+        }
+    }
+
+    /// Entering "What do you do?" with nothing picked: start from what the goals imply (a race → running, basketball season →
+    /// basketball, strength/jump/fat loss → the gym). The athlete changes it in one tap.
+    private func seedActivities() {
+        guard !activitiesTouched, a.totalSessions == 0 else { return }
+        let g = a.goalStack
+        if g.contains("race") { a.setIn("sport_mix", ["run", "sessions"], .number(3)) }
+        if g.contains("basketball_performance") { a.setIn("sport_mix", ["basketball", "sessions"], .number(2)) }
+        if g.contains(where: { ["strength", "jump_higher", "body_comp"].contains($0) }) { a.setStrengthSessions(g.contains("jump_higher") ? 2 : 3) }
+    }
+
+    /// Picks or drops an activity on the activities step (gym and home workouts are both strength, told apart by where).
+    func toggleActivity(_ key: String) {
+        activitiesTouched = true
+        prefilled.remove("sport_mix")
+        let defaults = ["run": 3, "basketball": 2, "ride": 2, "mobility": 2]
+        switch key {
+        case "gym", "home":
+            let loc = a.string("training_location")
+            let gymOn = a.sessions("strength") > 0 && (loc == "gym" || loc == "both")
+            let homeOn = a.sessions("strength") > 0 && (loc == "home" || loc == "both" || loc == "none")
+            var gym = gymOn, home = homeOn
+            if key == "gym" { gym.toggle() } else { home.toggle() }
+            if !gym && !home { a.setStrengthSessions(0); return }
+            if a.sessions("strength") == 0 { a.setStrengthSessions(3) }
+            a.set("training_location", .string(gym && home ? "both" : gym ? "gym" : "home"))
+            if gym, !a.list("equipment").contains("full_gym") { a.toggle("equipment", "full_gym") }
+            if !gym { for e in ["full_gym", "barbell"] where a.list("equipment").contains(e) { a.toggle("equipment", e) } }
+        default:
+            let on = a.sessions(key) > 0
+            a.setIn("sport_mix", [key, "sessions"], .number(on ? 0 : Double(defaults[key] ?? 2)))
+        }
+    }
+
+    /// Skip on a question that needs an answer: a neutral default, so the plan can still be built (all changeable later).
+    func applyDefaults() {
+        switch step {
+        case .goals:
+            if a.goalStack.isEmpty { a.set("goal_stack", .array([.string("general_fitness")])) }
+        case .activities, .lead, .sports:
+            if a.totalSessions == 0 {
+                // General fitness at home with nothing but bodyweight: 2 strength + 1 mobility a week.
+                a.setStrengthSessions(2)
+                a.setIn("sport_mix", ["mobility", "sessions"], .number(1))
+                if a.string("training_location") == "gym", !activitiesTouched { a.set("training_location", .string("none")) }
+            }
+            if a.goalStack.contains("race"), a.sessions("run") == 0 { a.setIn("sport_mix", ["run", "sessions"], .number(2)) }
+            if a.totalSessions > 14 {
+                for s in OnboardingAnswers.sports where a.totalSessions > 14 && a.sessions(s) > 1 {
+                    a.setIn("sport_mix", [s, "sessions"], .number(Double(max(1, a.sessions(s) - (a.totalSessions - 14)))))
+                }
+            }
+        case .race where blocker != nil:
+            // No usable race details: the race goal is dropped (a run goal can be added later from "New goal").
+            a.toggle("goal_stack", "race")
+            if a.goalStack.isEmpty { a.set("goal_stack", .array([.string("general_fitness")])) }
+        case .fitness where blocker != nil:
+            a.setIn("current_fitness", ["source"], .string("none"))
+            a.set("run_targets", .array(a.runTargets.filter { CoachRunText.targetOk($0, today: today) }.map { .object($0) }))
+        case .schedule:
+            if !OnboardingAnswers.weekdays.contains(where: a.dayOn) {
+                for d in OnboardingAnswers.weekdays { a.setIn("available_days", [d, "available"], .bool(true)) }
+            }
+        default: break
+        }
+    }
+
+    /// "Skip" on the current question.
+    func skip() {
+        applyDefaults()
+        if let n = neighbour(true) { go(n, forward: true) }
+    }
+
+    /// "Skip setup": remembered for the account (every device), so the setup stops opening by itself; Today offers to finish it.
+    func skipSetup() async {
+        let body = a.draft(today: today)
+        try? await CoachAPI.saveOnboardingProgress(step: step.rawValue, answers: body, games: games)
+        try? await CoachAPI.skipOnboarding()
+        OnboardingGate.markSkipped()
+    }
+
     func go(_ to: OnboardingStep, forward: Bool) {
         self.forward = forward
         if to == .gym { recommendSplit() }
+        if to == .activities { seedActivities() }
+        if to == .reveal { revealReady = false }
         withAnimation(.smooth(duration: 0.35)) { step = to }
         let body = a.draft(today: today)
         let typed = games
@@ -522,8 +635,8 @@ final class CoachOnboardingModel {
             try? await CoachAPI.saveOnboardingProgress(step: current, answers: body, games: typed)
         }
     }
-    func next() { if blocker == nil, index + 1 < steps.count { go(steps[index + 1], forward: true) } }
-    func back() -> Bool { guard index > 0 else { return false }; go(steps[index - 1], forward: false); return true }
+    func next() { if blocker == nil, let n = neighbour(true) { go(n, forward: true) } }
+    func back() -> Bool { guard let p = neighbour(false) else { return false }; go(p, forward: false); return true }
 
     /// The settings sent with the preview and commit; a half-filled run target (e.g. on a step that's no longer shown) is left out.
     private var values: [String: JSONValue] {
@@ -576,9 +689,11 @@ struct CoachOnboardingView: View {
     var redo = false
     var onDone: () -> Void
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("coach.onboardingSkipped") private var skipped = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var model = CoachOnboardingModel()
     @State private var tweak = false
+    @State private var confirmSkip = false
+    @State private var skipping = false
 
     var body: some View {
         NavigationStack {
@@ -597,7 +712,8 @@ struct CoachOnboardingView: View {
                             }
                         }
                             .id(model.step)
-                            .transition(.asymmetric(insertion: .move(edge: model.forward ? .trailing : .leading).combined(with: .opacity), removal: .opacity))
+                            // Reduce Motion: a plain cross-fade instead of the slide.
+                            .transition(reduceMotion ? .opacity : .asymmetric(insertion: .move(edge: model.forward ? .trailing : .leading).combined(with: .opacity), removal: .opacity))
                             .padding(.horizontal, 20)
                             .padding(.top, 8)
                             .padding(.bottom, 24)
@@ -615,29 +731,48 @@ struct CoachOnboardingView: View {
                         .accessibilityLabel(Text(L("Back", "חזרה")))
                 }
                 ToolbarItem(placement: .principal) {
-                    ProgressView(value: Double(model.index + 1), total: Double(max(1, model.steps.count)))
-                        .tint(CoachStyle.accent)
-                        .frame(width: 160)
-                        .accessibilityLabel(Text(L("Step \(model.index + 1) of \(model.steps.count)", "שלב \(model.index + 1) מתוך \(model.steps.count)")))
+                    if !model.loading && model.step != .welcome {
+                        OBProgressBar(index: model.index, count: model.steps.count)
+                    }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if model.step.skippable && !model.loading {
-                        Button(L("Skip", "דילוג")) { model.next() }
+                        Button(L("Skip", "דילוג")) { model.skip() }
                             .accessibilityIdentifier("onboarding.skip")
+                            .accessibilityHint(Text(L("Uses a sensible default for this question", "משתמש בברירת מחדל סבירה לשאלה הזאת")))
                     }
-                    Button { close() } label: { Image(systemName: "xmark") }.accessibilityLabel(Text(L("Close", "סגירה")))
+                    Button { close() } label: { Image(systemName: "xmark") }
+                        .accessibilityLabel(Text(redo ? L("Close", "סגירה") : L("Skip setup", "דילוג על ההגדרה")))
+                        .accessibilityIdentifier("onboarding.close")
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
             .task { await model.load(redo: redo) }
             .sheet(isPresented: $tweak) { OnboardingTweakSheet(model: model) }
+            .confirmationDialog(L("Skip the setup?", "לדלג על ההגדרה?"), isPresented: $confirmSkip, titleVisibility: .visible) {
+                Button(L("Skip setup", "דילוג על ההגדרה")) { skipSetup() }
+                Button(L("Keep going", "להמשיך"), role: .cancel) {}
+            } message: {
+                Text(L("You'll land in FORMA with neutral defaults. Your answers so far are kept — finish any time from Today or More.",
+                       "תגיעו ל-FORMA עם ברירות מחדל ניטרליות. התשובות עד עכשיו נשמרות — אפשר לסיים בכל רגע מ'היום' או מ'עוד'."))
+            }
         }
-        .interactiveDismissDisabled(model.committing)
+        .interactiveDismissDisabled(model.committing || skipping || !redo)
     }
 
+    /// The X: a redo just closes (nothing changes); a first-time setup asks, then records "skip setup" for the account.
     private func close() {
-        if !redo { skipped = true }
-        dismiss()
+        if redo { dismiss() } else { confirmSkip = true }
+    }
+
+    private func skipSetup() {
+        skipping = true
+        Task {
+            await model.skipSetup()
+            skipping = false
+            Refresh.shared.bump()
+            dismiss()
+        }
     }
 
     @ViewBuilder private var screen: some View {
@@ -645,6 +780,10 @@ struct CoachOnboardingView: View {
         case .welcome: OBWelcome(model: model, redo: redo)
         case .found: OBFound(model: model)
         case .goals: OBGoals(model: model)
+        case .activities: OBActivities(model: model)
+        case .lead: OBLead(model: model)
+        case .length: OBSessionLength(model: model)
+        case .connect: OBConnect(model: model)
         case .race: OBRace(model: model)
         case .sports: OBSports(model: model)
         case .experience: OBExperience(model: model)
@@ -669,7 +808,7 @@ struct CoachOnboardingView: View {
                     Button {
                         Task {
                             if await model.commit() {
-                                skipped = false
+                                OnboardingGate.markDone()
                                 Refresh.shared.bump()
                                 onDone()
                                 dismiss()
@@ -680,7 +819,8 @@ struct CoachOnboardingView: View {
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.glassProminent).tint(CoachStyle.accent).controlSize(.large)
-                    .disabled(model.preview == nil || model.previewing || model.committing || !model.previewHasSessions)
+                    .disabled(model.preview == nil || !model.revealReady || model.previewing || model.committing || !model.previewHasSessions)
+                    .sensoryFeedback(.success, trigger: model.revealReady) { _, ready in ready }
                 }
             } else {
                 if let b = model.blocker { Text(b).font(.footnote).foregroundStyle(.secondary) }
@@ -691,7 +831,8 @@ struct CoachOnboardingView: View {
                 }
                 .buttonStyle(.glassProminent).tint(CoachStyle.accent).controlSize(.large)
                 .disabled(model.blocker != nil)
-                .sensoryFeedback(.selection, trigger: model.step)
+                .sensoryFeedback(.impact(weight: .light), trigger: model.step)
+                .accessibilityIdentifier("onboarding.continue")
             }
         }
         .padding(.horizontal, 20)
@@ -704,7 +845,7 @@ struct CoachOnboardingView: View {
 
 // MARK: - Shared pieces
 
-private struct OBHeader: View {
+struct OBHeader: View {
     var kicker: String? = nil
     var title: String
     var subtitle: String? = nil
@@ -719,7 +860,7 @@ private struct OBHeader: View {
     }
 }
 
-private struct OBLabel: View {
+struct OBLabel: View {
     var text: String
     var hint: String? = nil
     var body: some View {
@@ -733,7 +874,7 @@ private struct OBLabel: View {
 }
 
 /// Big tappable card: icon tile, title, description, a check or priority number when selected.
-private struct OBCard<Extra: View>: View {
+struct OBCard<Extra: View>: View {
     var selected: Bool
     var title: String
     var detail: String? = nil
@@ -784,7 +925,7 @@ extension OBCard where Extra == EmptyView {
     }
 }
 
-private struct OBChip: View {
+struct OBChip: View {
     var title: String
     var selected: Bool
     var tint: Color = CoachStyle.accent
@@ -806,7 +947,7 @@ private struct OBChip: View {
 }
 
 /// Seven day toggles, Monday first.
-private struct OBDays: View {
+struct OBDays: View {
     var tint: Color = CoachStyle.accent
     var isOn: (String) -> Bool
     var disabled: (String) -> Bool = { _ in false }
@@ -836,8 +977,8 @@ private struct OBDays: View {
     }
 }
 
-private func sportColor(_ s: String) -> Color { CoachSport.color(s) }
-@MainActor private func sportName(_ s: String) -> String {
+func sportColor(_ s: String) -> Color { CoachSport.color(s) }
+@MainActor func sportName(_ s: String) -> String {
     switch s {
     case "basketball": L("Basketball", "כדורסל")
     case "run": L("Running", "ריצה")
@@ -847,15 +988,15 @@ private func sportColor(_ s: String) -> Color { CoachSport.color(s) }
     default: s
     }
 }
-private func fmtDuration(_ s: Int) -> String {
+func fmtDuration(_ s: Int) -> String {
     let h = s / 3600, m = (s % 3600) / 60, sec = s % 60
     return h > 0 ? String(format: "%d:%02d:%02d", h, m, sec) : String(format: "%d:%02d", m, sec)
 }
-private func fmtPace(_ secPerKm: Int, imperial: Bool) -> String {
+func fmtPace(_ secPerKm: Int, imperial: Bool) -> String {
     let s = imperial ? Int((Double(secPerKm) * 1.609344).rounded()) : secPerKm
     return String(format: "%d:%02d", s / 60, s % 60)
 }
-@MainActor private func distanceName(_ km: Double) -> String {
+@MainActor func distanceName(_ km: Double) -> String {
     switch km {
     case 5: L("5K", "5 ק״מ")
     case 10: L("10K", "10 ק״מ")
@@ -866,7 +1007,7 @@ private func fmtPace(_ secPerKm: Int, imperial: Bool) -> String {
 }
 
 /// h:m:s wheels for a race time.
-private struct OBTimeWheels: View {
+struct OBTimeWheels: View {
     @Binding var seconds: Int?
     var body: some View {
         let s = seconds ?? 0
@@ -895,25 +1036,13 @@ private struct OBWelcome: View {
     var redo: Bool
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ZStack {
-                LinearGradient(colors: [CoachStyle.accent, Color(light: 0x7d5ff0, dark: 0x8e74ff), Theme.hoops], startPoint: .topLeading, endPoint: .bottomTrailing)
-                HStack(spacing: 28) {
-                    ForEach(icons, id: \.self) { s in Image(systemName: CoachSport.symbol(s)) }
-                }
-                .font(.system(size: 44, weight: .semibold))
-                .foregroundStyle(.white)
-                .symbolEffect(.bounce, options: .nonRepeating)
-            }
-            .frame(height: 190)
-            .clipShape(.rect(cornerRadius: 28, style: .continuous))
-            .shadow(color: CoachStyle.accent.opacity(0.35), radius: 24, y: 14)
-            .padding(.bottom, 24)
-            .accessibilityHidden(true)
+            OBBrandIntro(sports: icons)
+                .padding(.bottom, 24)
 
             let name = (Session.shared.me?.displayName ?? "").split(separator: " ").first.map(String.init) ?? ""
-            let hello = name.isEmpty ? L("Let's build your coach.", "בואו נבנה לכם מאמן.")
-                : L("Hey \(name), let's build your coach.", "היי \(name), בואו נבנה לכם מאמן.")
-            OBHeader(kicker: L("Coach setup · about 4 minutes", "הגדרת מאמן · בערך 4 דקות"),
+            let hello = name.isEmpty ? L("Welcome to FORMA. Let's build your plan.", "ברוכים הבאים ל-FORMA. בואו נבנה לכם תוכנית.")
+                : L("Welcome, \(name). Let's build your plan.", "ברוכים הבאים, \(name). בואו נבנה לכם תוכנית.")
+            OBHeader(kicker: L("Your plan · about 3 minutes", "התוכנית שלך · בערך 3 דקות"),
                      title: redo ? L("Redo your coach setup", "הגדרת המאמן מחדש") : hello,
                      subtitle: redo ? L("Your current answers are filled in. Change what's different and the coach re-plans.", "התשובות הנוכחיות ממולאות. משנים מה שהשתנה, והמאמן מתכנן מחדש.")
                         : L("A coach that plans your whole week around your life, your sports and how recovered you are. A few questions, then you see your first week.",
@@ -926,6 +1055,7 @@ private struct OBWelcome: View {
                 }
                 point("calendar", L("Built around your days — busy days and fixed commitments stay put", "בנוי סביב הימים שלכם — ימים עמוסים והתחייבויות קבועות נשארים במקום"))
                 point("eye", L("You see the whole plan before anything is saved", "רואים את כל התוכנית לפני שמשהו נשמר"))
+                point("forward.fill", L("Every question can be skipped — sensible defaults fill the gaps", "אפשר לדלג על כל שאלה — ברירות מחדל סבירות ממלאות את החסר"))
             }
             if model.resumed { Text(L("Picked up where you left off", "ממשיכים מאיפה שעצרתם")).font(.subheadline.weight(.medium)).foregroundStyle(CoachStyle.accent).padding(.top, 12) }
         }
@@ -1077,7 +1207,7 @@ private struct OBFound: View {
     }
 }
 
-private struct OBTintedLabel: LabelStyle {
+struct OBTintedLabel: LabelStyle {
     var tint: Color
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 5) { configuration.icon.foregroundStyle(tint); configuration.title }
@@ -1124,12 +1254,12 @@ private struct OBGoals: View {
     }
     private func info(_ g: String) -> (String, String, String, Color) {
         switch g {
-        case "race": (L("A race", "תחרות ריצה"), L("5K to marathon, with a date and a target time", "מ-5 ק״מ עד מרתון, עם תאריך וזמן יעד"), "medal.fill", Theme.run)
-        case "basketball_performance": (L("Basketball season", "עונת כדורסל"), L("Stay sharp and fresh for game days", "חדים ורעננים לימי המשחק"), "basketball.fill", Theme.hoops)
+        case "race": (L("Run a race", "לרוץ תחרות"), L("5K to marathon, with a date and a target time", "מ-5 ק״מ עד מרתון, עם תאריך וזמן יעד"), "medal.fill", Theme.run)
+        case "basketball_performance": (L("Play better basketball", "לשחק כדורסל טוב יותר"), L("Stay sharp and fresh for game days", "חדים ורעננים לימי המשחק"), "basketball.fill", Theme.hoops)
         case "jump_higher": (L("Jump higher", "לקפוץ גבוה יותר"), L("Power, plyos and strength for your vertical", "כוח מתפרץ, פליומטריקה וכוח לניתור"), "arrow.up.to.line", .purple)
-        case "general_fitness": (L("Get fitter", "להיות בכושר"), L("More engine, better recovery", "יותר סיבולת, התאוששות טובה יותר"), "heart.fill", .green)
-        case "body_comp": (L("Lose fat", "לרדת בשומן"), L("Steady load with strength to keep muscle", "עומס יציב וכוח כדי לשמור על שריר"), "flame.fill", .pink)
-        case "strength": (L("Get stronger", "להתחזק"), L("Progressive lifting, athletic focus", "הרמות בהדרגה, עם דגש אתלטי"), "dumbbell.fill", Theme.strength)
+        case "general_fitness": (L("Get fit & healthy", "להיכנס לכושר ולבריאות"), L("More energy, better recovery, feel good", "יותר אנרגיה, התאוששות טובה יותר, מרגישים טוב"), "heart.fill", .green)
+        case "body_comp": (L("Lose weight", "לרדת במשקל"), L("Steady load with strength to keep muscle", "עומס יציב וכוח כדי לשמור על שריר"), "flame.fill", .pink)
+        case "strength": (L("Build muscle & strength", "לבנות שריר וכוח"), L("Progressive lifting that adds up", "הרמות בהדרגה שמצטברות"), "dumbbell.fill", Theme.strength)
         default: (L("Come back from injury", "לחזור מפציעה"), L("Impact waits until pain allows", "אימפקט מחכה עד שהכאב מאפשר"), "bandage.fill", .teal)
         }
     }
@@ -1186,7 +1316,7 @@ private struct OBRace: View {
                     .labelsHidden()
                 Spacer(minLength: 0)
                 if let weeks, weeks > 0 {
-                    Text(L("\(weeks) weeks away", "בעוד \(weeks) שבועות")).font(.footnote.weight(.bold)).foregroundStyle(Theme.run)
+                    Text(OBPlural.weeksAway(weeks)).font(.footnote.weight(.bold)).foregroundStyle(Theme.run)
                         .padding(.horizontal, 10).padding(.vertical, 5).background(Theme.run.opacity(0.12), in: .capsule)
                 }
             }
@@ -1266,7 +1396,7 @@ private struct OBSports: View {
                 .padding(12).background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 20, style: .continuous))
             }
             HStack(alignment: .firstTextBaseline) {
-                Text(L("\(model.a.totalSessions) sessions a week", "\(model.a.totalSessions) אימונים בשבוע")).font(.headline)
+                Text(OBPlural.sessionsAWeek(model.a.totalSessions)).font(.headline)
                 Spacer(minLength: 8)
                 Text(L("Most people do 3–6 sessions a week. Start lower — you can add later.", "רוב האנשים עושים 3–6 אימונים בשבוע. עדיף להתחיל נמוך — אפשר להוסיף אחר כך."))
                     .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
@@ -1598,23 +1728,14 @@ private struct OBSchedule: View {
     var model: CoachOnboardingModel
     var body: some View {
         let games = Set((model.a.v["team_games"]?.array ?? []).compactMap { $0["weekday"]?.string })
-        let minutes = OnboardingAnswers.weekdays.compactMap { model.a.v["available_days"]?[$0]?["maxMinutes"]?.number }.max() ?? 60
         let count = OnboardingAnswers.weekdays.filter(model.a.dayOn).count
         VStack(alignment: .leading, spacing: 0) {
             OBHeader(title: L("When can you train?", "מתי אפשר להתאמן?"), subtitle: L("Tap the days you're free. The coach only plans on these.", "מסמנים את הימים הפנויים. המאמן מתכנן רק בהם."))
             OBDays(isOn: model.a.dayOn, marks: { games.contains($0) ? [Theme.hoops] : [] }) { d in
                 model.a.setIn("available_days", [d, "available"], .bool(!model.a.dayOn(d)))
             }
-            Text(L("\(count) days a week", "\(count) ימים בשבוע")).font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity).padding(.top, 8)
-            OBLabel(text: L("Time per session", "זמן לאימון"))
-            VStack(alignment: .leading) {
-                Text(L("Up to \(Int(minutes)) min", "עד \(Int(minutes)) דק׳")).font(.title3.weight(.bold)).foregroundStyle(CoachStyle.accent)
-                Slider(value: Binding(get: { minutes }, set: { v in for d in OnboardingAnswers.weekdays { model.a.setIn("available_days", [d, "maxMinutes"], .number(v.rounded())) } }), in: 20...150, step: 5)
-                    .tint(CoachStyle.accent)
-                    .accessibilityLabel(Text(L("Time per session", "זמן לאימון")))
-                    .accessibilityValue(Text(L("Up to \(Int(minutes)) min", "עד \(Int(minutes)) דק׳")))
-            }
-            .obCard()
+            Text(OBPlural.days(count)).font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity).padding(.top, 8)
+                .contentTransition(.numericText()).animation(.snappy, value: count)
             OBLabel(text: L("Best time of day", "השעה הכי טובה"))
             HStack(spacing: 8) {
                 ForEach([("morning", "sunrise.fill", L("Morning", "בוקר"), "07:00–10:00"), ("midday", "sun.max.fill", L("Midday", "צהריים"), "12:00–14:00"),
@@ -2167,7 +2288,9 @@ private struct OBNotify: View {
     var model: CoachOnboardingModel
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            OBHeader(title: L("Stay in the loop", "להישאר בעניינים"))
+            OBHeader(title: L("Stay in the loop", "להישאר בעניינים"),
+                     subtitle: L("A nudge before sessions and a short morning brief. No spam — you choose what comes.", "תזכורת לפני אימון ותדריך בוקר קצר. בלי ספאם — אתם בוחרים מה מגיע."))
+            OBNotificationPermission()
             Toggle(isOn: Binding(get: { model.a.v["morning_brief"]?.boolValue ?? true }, set: { model.a.set("morning_brief", .bool($0)) })) {
                 HStack(spacing: 14) {
                     Image(systemName: "sun.max.fill").font(.title3).foregroundStyle(.orange)
@@ -2214,7 +2337,7 @@ private struct OBFromGarmin: View {
     }
 }
 
-private enum OBMath {
+enum OBMath {
     /// Riegel's T2 = T1·(D2/D1)^1.06 (display only; the server owns VDOT).
     static func riegel(_ seconds: Double, _ fromKm: Double, _ toKm: Double) -> Double {
         fromKm > 0 ? seconds * pow(toKm / fromKm, 1.06) : seconds
@@ -2228,7 +2351,7 @@ private enum OBMath {
 }
 
 /// Chips that wrap onto new lines.
-private struct OBFlow<Content: View>: View {
+struct OBFlow<Content: View>: View {
     @ViewBuilder var content: () -> Content
     var body: some View {
         let layout = OBFlowLayout()
@@ -2237,7 +2360,7 @@ private struct OBFlow<Content: View>: View {
 }
 
 /// Wrapping row layout (RTL is mirrored by SwiftUI).
-private struct OBFlowLayout: Layout {
+struct OBFlowLayout: Layout {
     var spacing: CGFloat = 8
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let maxWidth = proposal.width ?? .infinity
@@ -2263,7 +2386,7 @@ private struct OBFlowLayout: Layout {
     }
 }
 
-private extension View {
+extension View {
     func obCard(_ radius: CGFloat = 20) -> some View {
         padding(14).background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: radius, style: .continuous))
     }
@@ -2277,8 +2400,13 @@ private struct OBReveal: View {
     @State private var detail: CoachSessionView?
     private static let phaseColors: [String: Color] = ["base": .green, "build": .orange, "peak": .red, "taper": CoachStyle.accent, "deload": .gray, "in_season": Theme.hoops]
     var body: some View {
-        if let p = model.preview {
+        let failed = model.error != nil && !model.previewing && model.preview == nil
+        if !failed && !(model.revealReady && model.preview != nil) {
+            // The "building your plan" screen plays while the real preview is computed, and at least through its steps.
+            OBBuilding(games: model.hasTeamGames, model: model) { model.revealReady = true }
+        } else if let p = model.preview {
             content(p).opacity(model.previewing ? 0.6 : 1)
+                .transition(.opacity.combined(with: .scale(scale: 0.98)))
                 .sheet(item: $detail) { s in CoachSessionDetailSheet(session: s, preview: true) }
         } else if let e = model.error, !model.previewing {
             VStack(spacing: 12) {
@@ -2288,7 +2416,7 @@ private struct OBReveal: View {
             }
             .frame(maxWidth: .infinity).padding(.vertical, 60)
         } else {
-            OBBuilding(games: model.hasTeamGames)
+            ProgressView().frame(maxWidth: .infinity).padding(.vertical, 60)
         }
     }
 
@@ -2303,9 +2431,11 @@ private struct OBReveal: View {
         let hasZones = !(p.hrZones?.zones.isEmpty ?? true)
         let zones: CoachOnboardingPreview.Zones? = (running || model.a.sessions("ride") > 0) && hasZones ? p.hrZones : nil
         VStack(alignment: .leading, spacing: 12) {
-            OBHeader(kicker: L("Your plan", "התוכנית שלך"),
+            OBRevealBadge()
+            OBHeader(kicker: L("Your plan is ready", "התוכנית שלך מוכנה"),
                      title: name.isEmpty ? L("Here's your first week", "זה השבוע הראשון שלך") : L("Here's your first week, \(name)", "זה השבוע הראשון שלך, \(name)"),
                      subtitle: subtitle(p.goal))
+            OBPlanSummary(model: model, sessions: sessions)
             if model.previewing {
                 Label(L("Updating…", "מעדכן…"), systemImage: "arrow.triangle.2.circlepath").font(.subheadline).foregroundStyle(.secondary)
             }
@@ -2350,14 +2480,14 @@ private struct OBReveal: View {
                         .font(.caption.weight(.semibold))
                     Spacer()
                     if let d = p.goal?.date {
-                        Text("\(CoachStyle.day(d)) · \(L("\(totalWeeks) weeks", "\(totalWeeks) שבועות"))").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        Text("\(CoachStyle.day(d)) · \(OBPlural.weeks(totalWeeks))").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     }
                 }
             }
             section(L("Week 1", "שבוע 1"), "calendar", CoachStyle.accent) {
                 VStack(spacing: 8) {
                     let hours = ((p.week.totalMinutes ?? 0) / 60 * 10).rounded() / 10
-                    Text("\(L("\(sessions) sessions", "\(sessions) אימונים")) · \(L("\(p.week.hardDays ?? 0) hard days", "\(p.week.hardDays ?? 0) ימים קשים")) · \(hours.clean)\(L("h", "ש׳"))")
+                    Text("\(OBPlural.sessions(sessions)) · \(OBPlural.hardDays(p.week.hardDays ?? 0)) · \(hours.clean)\(L("h", "ש׳"))")
                         .font(.footnote.weight(.medium)).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
 
                     ForEach(p.week.days) { day in
@@ -2687,49 +2817,3 @@ private struct OnboardingTweakSheet: View {
     }
 }
 
-/// Shown while the first preview is computed: the plan "assembling" with the real rules it applies (web: Building).
-private struct OBBuilding: View {
-    /// Team games in the plan: the game-day steps are shown only then.
-    var games = false
-    @State private var done = 0
-    private var steps: [String] {
-        let gameSteps = games ? [L("Locking your game days", "נועלים את ימי המשחק"), L("Placing recovery after games", "מציבים התאוששות אחרי משחקים")]
-            : [L("Balancing hard and easy days", "מאזנים בין ימים קשים לקלים")]
-        return gameSteps + [L("Fitting sessions to your days", "מתאימים אימונים לימים שלך"), L("Setting paces and zones", "קובעים קצבים ואזורים"),
-                            L("Checking 25 safety rules", "בודקים 25 כללי בטיחות")]
-    }
-    var body: some View {
-        VStack(spacing: 24) {
-            ZStack {
-                Circle().fill(AngularGradient(colors: [CoachStyle.accent, Theme.hoops, .green, CoachStyle.accent], center: .center)).frame(width: 112, height: 112)
-                Circle().fill(Color(.systemGroupedBackground)).frame(width: 100, height: 100)
-                Image(systemName: "sparkles").font(.system(size: 36, weight: .semibold)).foregroundStyle(CoachStyle.accent)
-                    .symbolEffect(.pulse, options: .repeating)
-            }
-            .accessibilityHidden(true)
-            Text(L("Building your plan…", "בונים את התוכנית…")).font(.title2.weight(.bold)).accessibilityAddTraits(.isHeader)
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(Array(steps.enumerated()), id: \.offset) { i, s in
-                    HStack(spacing: 12) {
-                        ZStack {
-                            Circle().fill(i < done ? Color.green : Color(.tertiarySystemFill)).frame(width: 24, height: 24)
-                            if i < done { Image(systemName: "checkmark").font(.caption.weight(.bold)).foregroundStyle(.white) }
-                        }
-                        Text(s).font(.subheadline)
-                    }
-                    .opacity(i < done ? 1 : 0.4)
-                }
-            }
-            .frame(maxWidth: 300, alignment: .leading)
-        }
-        .frame(maxWidth: .infinity).padding(.vertical, 40)
-        .animation(.easeOut(duration: 0.3), value: done)
-        .task {
-            while done < steps.count {
-                try? await Task.sleep(for: .milliseconds(420))
-                if Task.isCancelled { return }
-                done += 1
-            }
-        }
-    }
-}

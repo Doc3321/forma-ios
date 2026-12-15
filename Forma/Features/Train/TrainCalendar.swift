@@ -162,6 +162,10 @@ struct TrainCalendarView: View {
         }
         .navigationTitle(planTab ? CoachL10n.pick("Plan", "תוכנית") : String(localized: "Calendar"))
         .toolbar {
+            if planTab {
+                // Start a new goal from the plan: the coach re-plans the coming weeks around it.
+                ToolbarItem(placement: .topBarLeading) { NewGoalButton() }
+            }
             if !active.isEmpty {
                 ToolbarItem(placement: .primaryAction) {
                     NavigationLink {
