@@ -92,6 +92,8 @@ final class API: Sendable {
         r.setValue("application/json", forHTTPHeaderField: "Accept")
         r.setValue("1", forHTTPHeaderField: "X-Forma-Csrf")
         r.setValue("FormaiOS/1", forHTTPHeaderField: "X-Forma-Client")
+        // Sign-in screens shouldn't spin for a minute when the server is unreachable.
+        if path.hasPrefix("/api/auth/") { r.timeoutInterval = 15 }
         if let body {
             r.setValue("application/json", forHTTPHeaderField: "Content-Type")
             r.httpBody = try? API.encoder.encode(AnyEncodable(body))
@@ -99,9 +101,19 @@ final class API: Sendable {
         return r
     }
 
+    private static let unreachable: Set<URLError.Code> = [
+        .timedOut, .cannotConnectToHost, .cannotFindHost, .networkConnectionLost,
+        .notConnectedToInternet, .dnsLookupFailed, .secureConnectionFailed,
+    ]
+
     @discardableResult
     func send(_ req: URLRequest) async throws -> Data {
-        let (data, res) = try await session.data(for: req)
+        let data: Data, res: URLResponse
+        do { (data, res) = try await session.data(for: req) }
+        catch let e as URLError where Self.unreachable.contains(e.code) {
+            throw APIError(status: 0, code: "unreachable",
+                           message: "Can't reach FORMA right now. Check your connection, or the server may be down. Try again in a few minutes.")
+        }
         let status = (res as? HTTPURLResponse)?.statusCode ?? 0
         if status == 401 {
             NotificationCenter.default.post(name: .formaSignedOut, object: nil)
