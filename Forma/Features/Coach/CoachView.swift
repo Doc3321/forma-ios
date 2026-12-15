@@ -108,7 +108,8 @@ struct CoachView: View {
     @State private var tab: Tab = .today
     @State private var chatOpen = false
     @State private var onboarding = false
-    @AppStorage("coach.onboardingSkipped") private var onboardingSkipped = false
+    /// "Skip for now" on this screen's card (the account-wide skip is the setup's own "Skip setup").
+    @State private var onboardingSkipped = false
     @State private var notOnboarded = false
     @State private var redo = false
     @State private var nextGame: CoachGame?
@@ -190,7 +191,10 @@ struct CoachView: View {
     }
 
     private func checkOnboarded() async {
-        if let s = try? await CoachAPI.settings() { notOnboarded = !s.onboarded }
+        if let s = try? await CoachAPI.settings() {
+            notOnboarded = !s.onboarded
+            if s.onboardingSkipped == true { onboardingSkipped = true }
+        }
     }
 
     private func loadNextGame() async {
@@ -232,7 +236,7 @@ struct CoachView: View {
                 Button(CoachL10n.pick("Start", "להתחיל")) { redo = false; onboarding = true }
                     .buttonStyle(.glassProminent).tint(CoachStyle.accent)
                     .accessibilityIdentifier("coach.onboarding.start")
-                Button(CoachL10n.pick("Skip for now", "דילוג בינתיים")) { onboardingSkipped = true }
+                Button(CoachL10n.pick("Skip for now", "דילוג בינתיים")) { onboardingSkipped = true; Task { try? await CoachAPI.skipOnboarding() } }
                     .buttonStyle(.glass)
             }
         }

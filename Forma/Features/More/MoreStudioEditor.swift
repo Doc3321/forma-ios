@@ -270,6 +270,10 @@ struct MoreStudioEditorView: View {
                 }
                 .buttonStyle(.glassProminent)
                 .accessibilityIdentifier("studio.share")
+                Button { instagram(a) } label: { Image(systemName: "camera.aperture").font(.headline).padding(.vertical, 4) }
+                    .buttonStyle(.glass)
+                    .accessibilityLabel("Instagram Stories")
+                    .accessibilityIdentifier("studio.instagram")
                 Button { save(a) } label: { Image(systemName: "square.and.arrow.down").font(.headline).padding(.vertical, 4) }
                     .buttonStyle(.glass)
                     .accessibilityLabel("Save to Photos")
@@ -403,6 +407,21 @@ struct MoreStudioEditorView: View {
         }
     }
 
+    /// Instagram Stories: a transparent card goes in as a movable sticker; a full story card as the background; other
+    /// formats as a sticker on a dark backdrop.
+    private func instagram(_ a: MoreShareActivity) {
+        let transparent = design.background == .none
+        guard let png = render(a, transparent: transparent) else { Toaster.shared.show("The image couldn't be created.", error: true); return }
+        let asBackground = !transparent && design.format == .story
+        switch ShareExport.instagramStories(sticker: asBackground ? nil : png, background: asBackground ? png : nil) {
+        case .opened: UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        case .copiedSticker: Toaster.shared.show("Copied! Open Instagram Stories, pick your photo and paste.")
+        case .notInstalled:
+            Toaster.shared.show("Instagram isn't installed. Use Share instead.", error: true)
+            share(a)
+        }
+    }
+
     private func copyOverlay(_ a: MoreShareActivity) {
         guard let png = render(a, transparent: true) else { Toaster.shared.show("The image couldn't be created.", error: true); return }
         UIPasteboard.general.setData(png, forPasteboardType: UTType.png.identifier)
@@ -516,16 +535,21 @@ struct MoreShareCard: View {
     private func font(_ size: CGFloat, _ weight: Font.Weight = .bold) -> Font {
         switch design.preset {
         case .minimal: .system(size: size, weight: weight == .black ? .bold : .semibold)
-        case .athletic: .system(size: size, weight: .black).width(.condensed).italic()
+        case .athletic: ShareFont.display(size * 1.12, .heavy)
         case .glass: .system(size: size, weight: weight, design: .rounded)
         case .editorial: .system(size: size, weight: weight == .black ? .bold : .regular, design: .serif)
-        case .darksport: .system(size: size, weight: .heavy).width(.condensed)
+        case .darksport: ShareFont.display(size * 1.12, .bold)
         case .data: .system(size: size, weight: weight == .black ? .bold : .medium, design: .monospaced)
         case .milestone: .system(size: size, weight: .heavy, design: .rounded)
         }
     }
 
     private func up(_ s: String) -> String { upper ? s.uppercased() : s }
+
+    /// Small tracked labels: the share display face on the sporty presets (matches the run stickers), else SF.
+    private func labelFont(_ size: CGFloat) -> Font {
+        upper ? ShareFont.display(size * 1.25, .semibold) : .system(size: size, weight: .bold)
+    }
 
     private var heroMetric: MoreShareMetric? {
         let chosen = activity.metrics.filter { design.keys.contains($0.key) }
@@ -553,7 +577,7 @@ struct MoreShareCard: View {
                 .frame(maxWidth: .infinity, alignment: frameAlign)
                 if design.branding {
                     Text(verbatim: "FORMA")
-                        .font(.system(size: 11, weight: .heavy)).tracking(4)
+                        .font(ShareFont.display(13, .heavy)).tracking(4)
                         .foregroundStyle(ink.opacity(0.75))
                         .frame(maxWidth: .infinity, alignment: frameAlign)
                         .padding(.top, compact ? 12 : 22)
@@ -632,7 +656,7 @@ struct MoreShareCard: View {
     private var header: some View {
         VStack(alignment: hAlign, spacing: 6) {
             Text(up(activity.subtitle ?? MoreSport.name(activity.sport)))
-                .font(.system(size: 11, weight: .bold)).tracking(2)
+                .font(labelFont(11)).tracking(2)
                 .foregroundStyle(design.preset == .editorial || design.background != .gradient ? ink.opacity(0.8) : accent == ink ? ink : accentOnDark)
                 .lineLimit(1)
             Text(up(activity.title))
@@ -795,7 +819,7 @@ struct MoreShareCard: View {
                 Text(m.value).font(font(size, .black)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.5)
                 if let u = m.unit { Text(u).font(font(size * 0.5, .bold)).opacity(0.8).lineLimit(1) }
             }
-            Text(up(m.label)).font(.system(size: 10, weight: .bold)).tracking(1).opacity(0.75).lineLimit(1)
+            Text(up(m.label)).font(labelFont(10)).tracking(1).opacity(0.75).lineLimit(1)
         }
     }
 }

@@ -674,14 +674,17 @@ struct CoachSettingsValues: Decodable, Sendable, Hashable {
     var values: [String: JSONValue]
     var onboarded: Bool
     var onboardedAt: Date?
+    /// The account skipped the first-run setup (nil: an older server that doesn't say).
+    var onboardingSkipped: Bool?
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         values = try c.decodeIfPresent([String: JSONValue].self, forKey: .values) ?? [:]
         onboarded = try c.decodeIfPresent(Bool.self, forKey: .onboarded) ?? false
         onboardedAt = try? c.decodeIfPresent(Date.self, forKey: .onboardedAt)
+        onboardingSkipped = try? c.decodeIfPresent(Bool.self, forKey: .onboardingSkipped)
     }
-    enum CodingKeys: String, CodingKey { case values, onboarded, onboardedAt }
+    enum CodingKeys: String, CodingKey { case values, onboarded, onboardedAt, onboardingSkipped }
 }
 
 struct CoachSettingsBody: Encodable, Sendable { var values: [String: JSONValue] }

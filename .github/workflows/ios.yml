@@ -9,6 +9,10 @@ on:
         description: "Sign and upload to TestFlight"
         type: boolean
         default: false
+      signcheck:
+        description: "Sign the archive and check its entitlements, without uploading"
+        type: boolean
+        default: false
 
 # Only the owner's pushes and manual runs build. No pull_request trigger: secrets never reach forks.
 permissions:
@@ -85,7 +89,7 @@ jobs:
   testflight:
     name: Sign + upload to TestFlight
     needs: build
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.testflight }}
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.testflight || inputs.signcheck) }}
     runs-on: xcode-27
     timeout-minutes: 45
     env:
@@ -114,7 +118,13 @@ jobs:
             FORMA_TEAM_ID="$APPLE_TEAM_ID" FORMA_HOST="$FORMA_HOST" CURRENT_PROJECT_VERSION="${{ github.run_number }}" | xcbeautify
       - name: Check the archived app's SDK
         run: bash scripts/check-archive-sdk.sh build/Forma.xcarchive
+      - name: Check passkey entitlement (Associated Domains)
+        run: |
+          codesign -d --entitlements :- build/Forma.xcarchive/Products/Applications/Forma.app > build/ent.plist 2>/dev/null
+          grep -q "<string>webcredentials:${FORMA_HOST}</string>" build/ent.plist && echo "webcredentials entitlement signed in" \
+            || { echo "::error::Associated Domains (webcredentials) entitlement missing from the signed app"; exit 1; }
       - name: Upload to TestFlight
+        if: ${{ inputs.testflight }}
         run: |
           cat > build/ExportOptions.plist <<EOF
           <?xml version="1.0" encoding="UTF-8"?>

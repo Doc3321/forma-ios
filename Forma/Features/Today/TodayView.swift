@@ -103,6 +103,8 @@ struct TodayView: View {
                     ErrorBanner(text: error)
                     Button("Try again") { Task { await dashboard.load() } }.buttonStyle(.glass)
                 } else if let data = dashboard.value {
+                    // "Finish setting up your plan" until the setup is done, then the active goal's countdown.
+                    CoachPlanCards()
                     hero(data)
                     TodayQuickActions()
                     TodayTrackers(diary: diary.value, steps: steps.value, checkIns: checkIns.all)
