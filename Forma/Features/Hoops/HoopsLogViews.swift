@@ -277,6 +277,13 @@ struct HoopsPracticeView: View {
     @State private var avgHr: Int?
     @State private var maxHr: Int?
     @State private var format = "5v5"
+    // Game box score (core), only for games that were played.
+    @State private var pts: Int?
+    @State private var reb: Int?
+    @State private var ast: Int?
+    @State private var gameMin: Int?
+    @State private var fgm: Int?
+    @State private var fga: Int?
 
     private var game: Bool { (existing?.kind ?? prefill.kind) == "Game" }
     private var durations: [Int] { game ? [45, 60, 75, 90, 120] : [60, 90, 105, 120, 150] }
@@ -330,6 +337,16 @@ struct HoopsPracticeView: View {
                     HoopsTapScale(label: "How hard was it? (session RPE)", count: 10, value: $rpe, hint: "1 = very easy · 10 = maximal effort")
                     HoopsTapScale(label: "Fatigue", count: 5, value: $fatigue, hint: "1 = fresh · 5 = exhausted")
                 }
+            }
+            if game && attended {
+                Section {
+                    statRow("Points", $pts, 300)
+                    statRow("Rebounds", $reb, 100)
+                    statRow("Assists", $ast, 100)
+                    statRow("Minutes played", $gameMin, 240)
+                    statRow("FG made", $fgm, 200)
+                    statRow("FG attempted", $fga, 300)
+                } header: { Text("Game stats") } footer: { Text(fgFooter) }
             }
             Section("Notes and more") {
                 if attended {
@@ -407,6 +424,8 @@ struct HoopsPracticeView: View {
                     focus = d.focus ?? ""; notes = d.notes ?? ""; coach = d.coachFeedback ?? ""
                     avgHr = d.avgHeartRate; maxHr = d.maxHeartRate
                     format = d.gameFormat ?? format
+                    pts = d.gamePoints; reb = d.gameRebounds; ast = d.gameAssists
+                    gameMin = d.gameMinutes; fgm = d.gameFgMade; fga = d.gameFgAttempted
                 }
             }
             ready = true
@@ -416,6 +435,28 @@ struct HoopsPracticeView: View {
     }
 
     private func hr(_ v: Int?) -> Int? { v.flatMap { (30...240).contains($0) ? $0 : nil } }
+
+    /// One optional numeric box-score row, clamped to the server's bounds.
+    @ViewBuilder private func statRow(_ label: LocalizedStringKey, _ value: Binding<Int?>, _ hi: Int) -> some View {
+        HStack {
+            Text(label)
+            Spacer()
+            TextField("–", value: value, format: .number)
+                .keyboardType(.numberPad).multilineTextAlignment(.trailing).frame(width: 70)
+                .onChange(of: value.wrappedValue) { _, v in if let v, v < 0 || v > hi { value.wrappedValue = max(0, min(v, hi)) } }
+        }
+    }
+
+    private var fgFooter: String {
+        if let m = fgm, let a = fga, a > 0 { return "\(m)/\(a) · \(Int((Double(m) / Double(a) * 100).rounded()))% FG" }
+        return String(localized: "Points, rebounds, assists, minutes and field goals — all optional.")
+    }
+
+    /// Field goals only make sense as a pair; makes can't exceed attempts.
+    private func fgPair() -> (made: Int?, att: Int?) {
+        guard let a = fga, a > 0 else { return (nil, nil) }
+        return (min(fgm ?? 0, a), a)
+    }
 
     private func save() {
         let kind = game ? "Game" : "TeamPractice"
@@ -435,6 +476,14 @@ struct HoopsPracticeView: View {
             d.coachFeedback = coach.trimmed.isEmpty || game ? nil : String(coach.trimmed.prefix(4000))
             d.avgHeartRate = hr(avgHr)
             d.maxHeartRate = hr(maxHr)
+            let scored = game && attended
+            let fg = fgPair()
+            d.gamePoints = scored ? pts : nil
+            d.gameRebounds = scored ? reb : nil
+            d.gameAssists = scored ? ast : nil
+            d.gameMinutes = scored ? gameMin : nil
+            d.gameFgMade = scored ? fg.made : nil
+            d.gameFgAttempted = scored ? fg.att : nil
             d.completedAt = HoopsStamp.iso()
             if d.startedAt == nil { d.startedAt = HoopsStamp.iso() }
         }

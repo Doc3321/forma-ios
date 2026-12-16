@@ -1157,6 +1157,21 @@ struct HoopsSessionReviewView: View {
                 }
             }
 
+            if doc.kind == "Game",
+               doc.gamePoints != nil || doc.gameRebounds != nil || doc.gameAssists != nil || doc.gameMinutes != nil || doc.gameFgAttempted != nil {
+                Section("Game stats") {
+                    if let p = doc.gamePoints { LabeledContent("Points", value: "\(p)") }
+                    if let r = doc.gameRebounds { LabeledContent("Rebounds", value: "\(r)") }
+                    if let a = doc.gameAssists { LabeledContent("Assists", value: "\(a)") }
+                    if let m = doc.gameMinutes { LabeledContent("Minutes", value: "\(m)") }
+                    if let made = doc.gameFgMade, let att = doc.gameFgAttempted, att > 0 {
+                        LabeledContent("Field goals", value: "\(made)/\(att) · \(Int((Double(made) / Double(att) * 100).rounded()))%")
+                    } else if let att = doc.gameFgAttempted {
+                        LabeledContent("Field goals", value: "0/\(att)")
+                    }
+                }
+            }
+
             Section {
                 LabeledContent("RPE", value: Self.num(doc.rpe))
                 LabeledContent("Fatigue", value: Self.num(doc.fatigue))

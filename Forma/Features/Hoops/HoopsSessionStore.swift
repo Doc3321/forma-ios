@@ -101,6 +101,13 @@ struct HoopsSessionDoc: Codable, Sendable, Identifiable, Hashable {
     var contextNote: String?
     var intent: String?
     var readiness: JSONValue?
+    // Game box score (core): set only when kind == "Game" and it was played. All optional.
+    var gamePoints: Int? = nil
+    var gameRebounds: Int? = nil
+    var gameAssists: Int? = nil
+    var gameMinutes: Int? = nil
+    var gameFgMade: Int? = nil
+    var gameFgAttempted: Int? = nil
 }
 
 /// What the store keeps per session: the document, deletions not yet confirmed, and where syncing stands.
