@@ -140,6 +140,10 @@ jobs:
           set -o pipefail
           xcodebuild -exportArchive -archivePath build/Forma.xcarchive -exportOptionsPlist build/ExportOptions.plist -exportPath build/export \
             -allowProvisioningUpdates -authenticationKeyPath ~/private_keys/AuthKey_${ASC_KEY_ID}.p8 -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" | xcbeautify
+      - name: Distribute to internal TestFlight testers
+        if: ${{ inputs.testflight }}
+        continue-on-error: true
+        run: python3 scripts/asc-distribute.py distribute com.doc3321.forma "${{ github.run_number }}"
       - name: Revoke this run's development certificate
         if: always()
         run: python3 scripts/asc-certs.py cleanup build-certs.json || true
