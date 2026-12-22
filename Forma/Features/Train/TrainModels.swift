@@ -17,6 +17,8 @@ struct TrainExercise: Codable, Sendable, Identifiable, Hashable {
     let isCustom: Bool?
     let tracking: String?
     let category: String?
+    /// Other names it's known by (short names, Hebrew); only in the library list, for searching on the phone.
+    var aliases: [String]?
 
     var trackingKind: String { tracking ?? "WeightReps" }
 }

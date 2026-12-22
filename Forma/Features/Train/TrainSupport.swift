@@ -231,23 +231,43 @@ struct TrainExerciseAvatar: View {
     }
 }
 
-/// A numeric stepper row: "Sets   − 3 +".
+/// A numeric stepper row: "Sets   3 − +". A plain number can also be typed: tap it.
 struct TrainStepperRow: View {
     let title: String
     @Binding var value: Int
     var range: ClosedRange<Int> = 0...100
     var step: Int = 1
-    var format: (Int) -> String = { "\($0)" }
+    var format: ((Int) -> String)?
 
     var body: some View {
-        Stepper(value: $value, in: range, step: step) {
+        if let format {
+            Stepper(value: $value, in: range, step: step) {
+                HStack {
+                    Text(title)
+                    Spacer()
+                    Text(format(value)).monospacedDigit().foregroundStyle(.secondary)
+                }
+            }
+        } else {
             HStack {
                 Text(title)
                 Spacer()
-                Text(format(value)).monospacedDigit().foregroundStyle(.secondary)
+                TrainNumberField(value: Double(value), placeholder: "\(value)", decimal: false, done: false) { typed in
+                    // Too small (or empty) while typing isn't applied; too large stops at the limit.
+                    let n = Int(typed)
+                    if n >= range.lowerBound { value = min(n, range.upperBound) }
+                }
+                .frame(width: 60)
+                .accessibilityLabel(title)
+                Stepper(title, value: $value, in: range, step: step).labelsHidden()
             }
         }
     }
+}
+
+extension UIApplication {
+    /// Number pads have no return key: this is their Done.
+    func endEditing() { sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
 }
 
 extension View {

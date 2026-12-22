@@ -38,7 +38,7 @@ struct CoachIntField: View {
     var unit: String? = nil
 
     var body: some View {
-        CoachNumberField(title: title, value: Binding(get: { value.map(Double.init) }, set: { value = $0.map { Int($0.rounded()) } }), unit: unit, decimals: false)
+        CoachNumberField(title: title, value: Binding(get: { value.map(Double.init) }, set: { value = $0.map { Int(min(max($0, 0), 1_000_000).rounded()) } }), unit: unit, decimals: false)
     }
 }
 
@@ -171,6 +171,7 @@ struct WorkoutStepEditor: View {
     let sport: String
     var onSave: (WorkoutDocStep) -> Void
     @State private var step: WorkoutDocStep
+    private let original: WorkoutDocStep
     @Environment(\.dismiss) private var dismiss
 
     private static let kinds = ["", "work", "rep", "recovery", "warmup", "cooldown", "rest"]
@@ -179,6 +180,7 @@ struct WorkoutStepEditor: View {
         self.sport = sport
         self.onSave = onSave
         _step = State(initialValue: step)
+        original = step
     }
 
     var body: some View {
@@ -222,6 +224,8 @@ struct WorkoutStepEditor: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { onSave(step); dismiss() } }
             }
         }
+        // A swipe down doesn't drop what was typed; Cancel does.
+        .interactiveDismissDisabled(step != original)
     }
 
     static func kindTitle(_ k: String) -> String {
@@ -287,6 +291,8 @@ struct WorkoutLibraryPicker: View {
     @State private var items: [CoachLibraryItem] = []
     @State private var loading = false
     @State private var error: String?
+    /// How many of each were added: the library stays open to add several.
+    @State private var added: [String: Int] = [:]
 
     static let equipmentTags = ["ball", "two_balls", "cones", "chair", "wall", "partner", "rebounder", "hoop", "tennis_ball", "pad",
                                 "barbell", "dumbbell", "kettlebell", "band", "box", "sled", "med_ball", "bench", "pullup_bar", "none"]
@@ -331,7 +337,11 @@ struct WorkoutLibraryPicker: View {
                 Section {
                     if let error { ErrorBanner(text: error) }
                     ForEach(items) { item in
-                        Button { onPick(item.step()); dismiss() } label: { row(item) }
+                        Button {
+                            onPick(item.step())
+                            added[item.id, default: 0] += 1
+                            UISelectionFeedbackGenerator().selectionChanged()
+                        } label: { row(item) }
                             .accessibilityHint(Text("Adds this to the block"))
                     }
                     if items.isEmpty && !loading && error == nil {
@@ -342,7 +352,14 @@ struct WorkoutLibraryPicker: View {
             .searchable(text: $query, prompt: Text("Search drills and exercises"))
             .navigationTitle("Library")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button { dismiss() } label: {
+                        let total = added.values.reduce(0, +)
+                        Text(total == 0 ? "Done" : "Done (\(total))")
+                    }
+                }
+            }
             .task(id: queryKey) {
                 try? await Task.sleep(for: .milliseconds(300))
                 if Task.isCancelled { return }
@@ -360,6 +377,9 @@ struct WorkoutLibraryPicker: View {
                 Text(item.name).font(.body.weight(.semibold)).foregroundStyle(.primary)
                 Spacer()
                 if let d = item.defaultDose { Text(d.label).font(.footnote.monospacedDigit()).foregroundStyle(.secondary) }
+                if let n = added[item.id] {
+                    Label("\(n)", systemImage: "checkmark.circle.fill").font(.footnote.weight(.bold)).foregroundStyle(Theme.ok).accessibilityLabel(Text("Added \(n)"))
+                }
             }
             let meta: [String] = [item.category.map(Self.tagTitle), item.level.map { String(localized: "Level \($0)") }, item.impact.map { String(localized: "\(Self.tagTitle($0)) impact") },
                         (item.equipment ?? []).isEmpty ? nil : item.equipment!.map(Self.tagTitle).joined(separator: ", ")].compactMap { $0 }

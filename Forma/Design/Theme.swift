@@ -100,19 +100,31 @@ struct ToastOverlay: View {
     var body: some View {
         VStack {
             if let m = toaster.message {
-                Label(m, systemImage: toaster.isError ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+                HStack(spacing: 14) {
+                    Label(m, systemImage: toaster.isError ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+                        .foregroundStyle(toaster.isError ? Theme.urgent : .primary)
+                        .lineLimit(toaster.undo == nil ? nil : 1)
+                        .accessibilityIdentifier("toast")
+                    if toaster.undo != nil {
+                        Button { toaster.performUndo() } label: {
+                            Text(verbatim: CoachL10n.pick("Undo", "ביטול")).fontWeight(.bold).frame(minHeight: 32).contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Theme.strength)
+                        .accessibilityIdentifier("toast.undo")
+                    }
+                }
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(toaster.isError ? Theme.urgent : .primary)
                     .padding(.horizontal, 16).padding(.vertical, 11)
                     .glassEffect(.regular, in: .capsule)
                     .transition(.move(edge: .top).combined(with: .opacity))
-                    .accessibilityIdentifier("toast")
             }
             Spacer()
         }
         .padding(.top, 6)
+        .padding(.horizontal, 12)
         .animation(.spring(duration: 0.35), value: toaster.message)
-        .allowsHitTesting(false)
+        .allowsHitTesting(toaster.undo != nil)
     }
 }
 

@@ -22,6 +22,8 @@ private struct TrainSaveTemplateExercise: Encodable {
 }
 
 private struct TrainSaveTemplateBody: Encodable {
+    /// A new routine's id, chosen here: saving again after a lost answer updates it instead of adding a second one.
+    var id: String?
     let name: String
     let notes: String?
     let folder: String?
@@ -98,6 +100,61 @@ struct TrainEditorItem: Codable, Hashable, Identifiable {
         details = nil
         slotKey = nil
     }
+
+    /// Swaps the exercise and keeps the place, sets, rest and superset. The weight and history were the old one's.
+    func replaced(with ex: TrainExercise) -> TrainEditorItem {
+        var next = TrainEditorItem(ex)
+        next.id = id
+        next.supersetGroup = supersetGroup
+        next.targetSets = targetSets
+        next.restSeconds = restSeconds
+        if (tracking == "Duration") == (next.tracking == "Duration") {
+            next.targetRepsMin = targetRepsMin
+            next.targetRepsMax = targetRepsMax
+            next.targetDurationSeconds = targetDurationSeconds
+        }
+        return next
+    }
+
+    /// Starts from the numbers of the routine that has this exercise.
+    func applying(_ row: TrainTemplateExercise) -> TrainEditorItem {
+        var next = self
+        next.targetSets = row.targetSets
+        next.targetRepsMin = row.targetRepsMin
+        next.targetRepsMax = row.targetRepsMax
+        next.restSeconds = row.restSeconds
+        next.warmupSets = row.warmupSets ?? 0
+        next.targetWeightKg = row.targetWeightKg
+        next.targetDurationSeconds = row.targetDurationSeconds ?? targetDurationSeconds
+        return next
+    }
+
+    /// Or from the last workout: as many work sets, the reps done, the heaviest weight.
+    func applying(lastSession sets: [TrainWorkoutSet]) -> TrainEditorItem {
+        let work = sets.filter { $0.type != "Warmup" }
+        guard !work.isEmpty else { return self }
+        var next = self
+        next.targetSets = min(20, work.count)
+        if tracking == "Duration" {
+            if let longest = work.compactMap(\.durationSeconds).max(), longest > 0 { next.targetDurationSeconds = longest }
+            return next
+        }
+        let reps = work.map(\.reps).filter { $0 > 0 }.map { min(100, $0) }
+        if let lo = reps.min(), let hi = reps.max() { next.targetRepsMin = lo; next.targetRepsMax = hi }
+        if let kg = work.map(\.weightKg).max(), kg > 0 { next.targetWeightKg = kg }
+        return next
+    }
+}
+
+enum TrainTargets {
+    /// How each exercise is set up in the routine edited last.
+    static func byExercise(_ templates: [TrainTemplate]) -> [String: TrainTemplateExercise] {
+        var out: [String: TrainTemplateExercise] = [:]
+        for t in templates.sorted(by: { ($0.updatedAt ?? "") > ($1.updatedAt ?? "") }) {
+            for e in t.exercises where out[e.exerciseId] == nil { out[e.exerciseId] = e }
+        }
+        return out
+    }
 }
 
 private struct TrainEditorDraft: Codable, Equatable {
@@ -155,6 +212,9 @@ struct TrainTemplateEditorView: View {
     @State private var restored = false
     @State private var templates = Resource<[TrainTemplate]>("/api/templates/")
     @State private var goActive = false
+    @State private var replacing: TrainEntryRef?
+    @State private var newId = clientId()
+    @FocusState private var nameFocused: Bool
 
     private static let groups = ["A", "B", "C", "D"]
 
@@ -164,13 +224,17 @@ struct TrainTemplateEditorView: View {
     init(template: TrainTemplate?, upperSlot: Int? = nil, suggestedName: String? = nil) {
         self.template = template
         self.upperSlot = template == nil ? upperSlot : nil
-        let d = TrainEditorDraft(
+        let d = Self.draft(template, suggestedName: suggestedName)
+        _draft = State(initialValue: d)
+        _initial = State(initialValue: d)
+    }
+
+    private static func draft(_ template: TrainTemplate?, suggestedName: String? = nil) -> TrainEditorDraft {
+        TrainEditorDraft(
             name: template?.name ?? suggestedName ?? "",
             folder: template?.folder ?? "",
             items: (template?.exercises ?? []).sorted { $0.position < $1.position }.map(TrainEditorItem.init),
             circuits: Dictionary((template?.circuits ?? []).map { ($0.group, $0) }, uniquingKeysWith: { a, _ in a }))
-        _draft = State(initialValue: d)
-        _initial = State(initialValue: d)
     }
 
     private var draftKey: String { "train.routineDraft.\(template?.id ?? "new")" }
@@ -194,6 +258,7 @@ struct TrainTemplateEditorView: View {
                         Spacer()
                         Button("Discard") {
                             draft = initial
+                            newId = clientId()
                             restored = false
                             UserDefaults.standard.removeObject(forKey: draftKey)
                         }
@@ -205,7 +270,7 @@ struct TrainTemplateEditorView: View {
             if let error { Section { ErrorBanner(text: error) } }
 
             Section {
-                TextField("Routine name", text: $draft.name).font(.title3.weight(.semibold))
+                TextField("Routine name", text: $draft.name).font(.title3.weight(.semibold)).focused($nameFocused).submitLabel(.done)
                 HStack {
                     TextField("Folder (e.g. Push Pull Legs)", text: $draft.folder)
                     if !folders.isEmpty {
@@ -229,7 +294,7 @@ struct TrainTemplateEditorView: View {
                     itemRow(index: index, item: item)
                 }
                 .onMove { from, to in draft.items.move(fromOffsets: from, toOffset: to) }
-                .onDelete { draft.items.remove(atOffsets: $0) }
+                .onDelete { offsets in for i in offsets.sorted(by: >) where draft.items.indices.contains(i) { remove(draft.items[i]) } }
                 Button { pickerOpen = true } label: { Label("Add exercises", systemImage: "plus.circle.fill") }
                     .tint(Theme.strength)
             } header: {
@@ -262,6 +327,7 @@ struct TrainTemplateEditorView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle(template == nil ? String(localized: "New routine") : String(localized: "Edit routine"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -278,13 +344,19 @@ struct TrainTemplateEditorView: View {
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button("Save") { Task { await save() } }
-                    .disabled(draft.name.trimmed.isEmpty || draft.items.isEmpty || saving)
+                    .disabled(saving)
+            }
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Done") { UIApplication.shared.endEditing() }
             }
         }
         .sheet(isPresented: $pickerOpen) {
-            TrainExercisePicker(title: "Add exercises", multiple: true) { picked in
-                draft.items.append(contentsOf: picked.map(TrainEditorItem.init))
-                openId = nil
+            TrainExercisePicker(title: "Add exercises", multiple: true, used: Set(draft.items.map(\.exerciseId))) { add($0) }
+        }
+        .sheet(item: $replacing) { ref in
+            TrainExercisePicker(title: "Replace exercise", multiple: false, used: Set(draft.items.map(\.exerciseId))) { picked in
+                if let ex = picked.first { replace(ref.id, with: ex) }
             }
         }
         .trainRoutineDelete($deleting) {
@@ -294,7 +366,14 @@ struct TrainTemplateEditorView: View {
         .trainActiveDestination($goActive)
         .live(templates, every: 300)
         .onAppear(perform: restoreDraft)
-        .onChange(of: draft) { _, new in persistDraft(new) }
+        .task { await loadLatest() }
+        .onChange(of: draft) { _, new in
+            persistDraft(new)
+            // Being fixed: the message has done its job.
+            error = nil
+        }
+        // It would float over the steppers at the end of the rows.
+        .coachFloatingButtonHidden()
     }
 
     private var dirty: Bool { draft != initial }
@@ -325,9 +404,9 @@ struct TrainTemplateEditorView: View {
                 Spacer()
                 Button { move(index, by: 1) } label: { Label("Down", systemImage: "arrow.down") }.disabled(index == draft.items.count - 1)
                 Spacer()
-                Button(role: .destructive) {
-                    draft.items.removeAll { $0.id == item.id }
-                } label: { Label("Remove", systemImage: "trash") }
+                Button { replacing = TrainEntryRef(id: item.id) } label: { Label("Replace exercise", systemImage: "arrow.triangle.2.circlepath") }
+                Spacer()
+                Button(role: .destructive) { remove(item) } label: { Label("Remove", systemImage: "trash") }
             }
             .buttonStyle(.borderless)
             .labelStyle(.iconOnly)
@@ -368,8 +447,57 @@ struct TrainTemplateEditorView: View {
         draft.items.swapAt(index, j)
     }
 
+    private func add(_ picked: [TrainExercise]) {
+        openId = nil
+        error = nil
+        let known = TrainTargets.byExercise(templates.value ?? [])
+        let items = picked.map { ex in known[ex.id].map { TrainEditorItem(ex).applying($0) } ?? TrainEditorItem(ex) }
+        draft.items.append(contentsOf: items)
+        // Not in another routine: start from the last workout's numbers, unless they were changed meanwhile.
+        let unknown = items.filter { known[$0.exerciseId] == nil }
+        guard !unknown.isEmpty else { return }
+        Task {
+            let ids = Set(unknown.map(\.exerciseId)).sorted().joined(separator: ",")
+            guard let previous = try? await API.shared.get("/api/exercises/previous?ids=\(ids)", as: [String: TrainPreviousSession].self) else { return }
+            for item in unknown {
+                guard let last = previous[item.exerciseId], let i = draft.items.firstIndex(of: item) else { continue }
+                draft.items[i] = item.applying(lastSession: last.sets)
+            }
+        }
+    }
+
+    private func remove(_ item: TrainEditorItem) {
+        guard let index = draft.items.firstIndex(where: { $0.id == item.id }) else { return }
+        draft.items.remove(at: index)
+        TrainHaptics.warning()
+        Toaster.shared.show(CoachL10n.pick("\(item.exerciseName) removed", "התרגיל \(item.exerciseName) הוסר"), undo: {
+            guard !draft.items.contains(where: { $0.id == item.id }) else { return }
+            draft.items.insert(item, at: min(index, draft.items.count))
+        })
+    }
+
+    private func replace(_ id: String, with ex: TrainExercise) {
+        guard let i = draft.items.firstIndex(where: { $0.id == id }), draft.items[i].exerciseId != ex.id else { return }
+        let before = draft.items[i]
+        draft.items[i] = before.replaced(with: ex)
+        Toaster.shared.show(CoachL10n.pick("Replaced with \(ex.name)", "התרגיל הוחלף ל־\(ex.name)"), undo: {
+            if let now = draft.items.firstIndex(where: { $0.id == id }) { draft.items[now] = before }
+        })
+    }
+
     private func start(_ t: TrainTemplate) {
         Task { goActive = await TrainStarter.start(TrainStartBody(templateId: t.id)) }
+    }
+
+    /// The list this opened from can be a version behind (just saved here, or edited on the web): saving on top of it
+    /// would undo that. Untouched, the editor moves to the version on the server.
+    private func loadLatest() async {
+        guard let template, let latest = try? await API.shared.get("/api/templates/\(template.id)", as: TrainTemplate.self),
+              latest.id == template.id, !restored, draft == initial else { return }
+        let fresh = Self.draft(latest)
+        guard fresh != initial else { return }
+        initial = fresh
+        draft = fresh
     }
 
     private func restoreDraft() {
@@ -378,18 +506,33 @@ struct TrainTemplateEditorView: View {
               let saved = try? JSONDecoder().decode(TrainEditorDraft.self, from: data), saved != initial else { return }
         draft = saved
         restored = true
+        // The same routine as the last try, even if its answer never arrived.
+        if let id = UserDefaults.standard.string(forKey: draftKey + ".id") { newId = id }
     }
 
     private func persistDraft(_ d: TrainEditorDraft) {
         if d == initial { UserDefaults.standard.removeObject(forKey: draftKey); return }
         if let data = try? JSONEncoder().encode(d) { UserDefaults.standard.set(data, forKey: draftKey) }
+        if template == nil { UserDefaults.standard.set(newId, forKey: draftKey + ".id") }
     }
 
     private func save() async {
+        guard !saving else { return }
+        if draft.name.trimmed.isEmpty {
+            error = CoachL10n.pick("Give the routine a name to save it.", "תנו שם לשגרה כדי לשמור אותה.")
+            nameFocused = true
+            return
+        }
+        if draft.items.isEmpty {
+            error = CoachL10n.pick("Add at least one exercise to save.", "הוסיפו לפחות תרגיל אחד כדי לשמור.")
+            return
+        }
         saving = true
         defer { saving = false }
+        error = nil
         let groups = activeGroups
         let body = TrainSaveTemplateBody(
+            id: template == nil ? newId : nil,
             name: String(draft.name.trimmed.prefix(120)),
             notes: template?.notes,
             folder: draft.folder.trimmed.isEmpty ? nil : String(draft.folder.trimmed.prefix(60)),
@@ -421,7 +564,10 @@ struct TrainTemplateEditorView: View {
             Refresh.shared.bump()
             dismiss()
         } catch let e as APIError {
-            error = e.fields.values.flatMap { $0 }.first ?? e.message
+            error = e.status == 0
+                ? CoachL10n.pick("You're offline. Your changes are kept on this iPhone. Save again once you're back online.",
+                                 "אין חיבור. השינויים שמורים באייפון. נסו לשמור שוב כשהחיבור יחזור.")
+                : e.fields.values.flatMap { $0 }.first ?? e.message
             TrainHaptics.error()
         } catch {
             self.error = error.localizedDescription
@@ -458,15 +604,11 @@ private struct TrainEditorItemFields: View {
             HStack {
                 Text("Target weight")
                 Spacer()
-                TextField("Optional", text: Binding(
-                    get: { item.targetWeightKg.map { TrainNumberField.raw((Units.fromKg($0) * 100).rounded() / 100) } ?? "" },
-                    set: { raw in
-                        let v = TrainFormat.parse(raw) ?? 0
-                        item.targetWeightKg = v > 0 ? min(1000, (Units.toKg(v) * 1000).rounded() / 1000) : nil
-                    }))
-                    .keyboardType(.decimalPad)
-                    .multilineTextAlignment(.trailing)
-                    .frame(maxWidth: 90)
+                TrainNumberField(value: item.targetWeightKg.map { (Units.fromKg($0) * 100).rounded() / 100 } ?? 0, placeholder: "–", decimal: true, done: false) { typed in
+                    item.targetWeightKg = typed > 0 ? min(1000, (Units.toKg(typed) * 1000).rounded() / 1000) : nil
+                }
+                .frame(width: 84)
+                .accessibilityLabel("Target weight")
                 Text(Units.weightUnit).foregroundStyle(.secondary)
             }
             Picker("Target RPE", selection: Binding(get: { item.targetRpe ?? 0 }, set: { item.targetRpe = $0 == 0 ? nil : $0 })) {

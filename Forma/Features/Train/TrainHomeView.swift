@@ -19,6 +19,7 @@ struct TrainHomeView: View {
     /// Stars toggled here, shown at once while the list reloads.
     @State private var favoriteOverrides: [String: Bool] = [:]
 
+    @State private var route: Route?
     @State private var goActive = false
     @State private var goRun = false
     @State private var starting = false
@@ -66,10 +67,11 @@ struct TrainHomeView: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
-                    NavigationLink { TrainTemplateEditorView(template: nil) } label: { Label("New routine", systemImage: "plus") }
-                    NavigationLink { CustomWorkoutsView() } label: { Label("Workout builder", systemImage: "square.stack.3d.up") }
-                    NavigationLink { TrainImportView() } label: { Label("Import training", systemImage: "doc.on.clipboard") }
-                    NavigationLink { TrainSchedulesView() } label: { Label("Schedules", systemImage: "calendar") }
+                    // Buttons, not NavigationLinks: a menu closes as it is tapped and can drop the push.
+                    Button { route = .newRoutine } label: { Label("New routine", systemImage: "plus") }
+                    Button { route = .builder } label: { Label("Workout builder", systemImage: "square.stack.3d.up") }
+                    Button { route = .importing } label: { Label("Import training", systemImage: "doc.on.clipboard") }
+                    Button { route = .schedules } label: { Label("Schedules", systemImage: "calendar") }
                 } label: { Image(systemName: "plus") }
                 .accessibilityLabel("Add")
             }
@@ -93,6 +95,15 @@ struct TrainHomeView: View {
             if tab == .progress { Task { await overview.load(); await weekly.load(); await prs.load() } }
         }
         .trainActiveDestination($goActive)
+        .navigationDestination(item: $route) { route in
+            switch route {
+            case .newRoutine: TrainTemplateEditorView(template: nil)
+            case .edit(let template): TrainTemplateEditorView(template: template)
+            case .builder: CustomWorkoutsView()
+            case .importing: TrainImportView()
+            case .schedules: TrainSchedulesView()
+            }
+        }
         .navigationDestination(isPresented: $goRun) { RunHomeView() }
         .trainRoutineDelete($deleting)
         .trainRescheduleHost()
@@ -103,7 +114,13 @@ struct TrainHomeView: View {
 
     // MARK: Routines
 
+    private enum Route: Hashable {
+        case newRoutine, builder, importing, schedules
+        case edit(TrainTemplate)
+    }
+
     private func start(_ template: TrainTemplate?) {
+        guard !starting else { return }
         if let template, template.isRun { goRun = true; return }
         starting = true
         Task {
@@ -130,7 +147,10 @@ struct TrainHomeView: View {
                 }
                 .disabled(starting)
                 .accessibilityIdentifier("train.startEmpty")
+                newRoutineRow
             }
+        } else {
+            Section { newRoutineRow }
         }
 
         TrainWeekPlanSection()
@@ -185,6 +205,23 @@ struct TrainHomeView: View {
                 if let name = folder.name { Label(name, systemImage: "folder") } else { Text("My routines") }
             }
         }
+    }
+
+    /// On the screen itself, not only behind the + menu.
+    private var newRoutineRow: some View {
+        Button { route = .newRoutine } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "list.bullet.clipboard")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(Theme.strength)
+                    .frame(width: 46, height: 46)
+                    .background(Theme.strength.opacity(0.14), in: .circle)
+                Text("New routine").font(.headline).foregroundStyle(.primary)
+                Spacer()
+                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+            }
+        }
+        .accessibilityIdentifier("train.newRoutine")
     }
 
     private func isFavorite(_ t: TrainTemplate) -> Bool { favoriteOverrides[t.id] ?? t.favorite }
@@ -246,7 +283,7 @@ struct TrainHomeView: View {
         .padding(.vertical, 4)
         .contextMenu {
             if session.workout == nil { Button { start(t) } label: { Label("Start", systemImage: "play.fill") } }
-            NavigationLink { TrainTemplateEditorView(template: t) } label: { Label("Edit routine", systemImage: "pencil") }
+            Button { route = .edit(t) } label: { Label("Edit routine", systemImage: "pencil") }
             Button { toggleFavorite(t) } label: {
                 if isFavorite(t) {
                     Label("Remove from favorites", systemImage: "star.slash")

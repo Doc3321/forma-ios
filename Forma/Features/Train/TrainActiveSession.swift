@@ -163,6 +163,13 @@ private struct TrainAddEntryBody: Encodable {
     let position: Int
     let supersetGroup: String?
     let restSeconds: Int?
+    // Sent so a removed exercise that is put back returns as it was.
+    var notes: String?
+    var targetRepsMin: Int?
+    var targetRepsMax: Int?
+    var targetWeightKg: Double?
+    var targetDurationSeconds: Int?
+    var slotKey: String?
 }
 
 private struct TrainUpdateEntryBody: Encodable {
@@ -277,6 +284,8 @@ final class TrainActiveSession {
             previous.merge(prev) { _, new in new }
         }
         guard !w.exercises.isEmpty else { contextSignature = signature; return }
+        // Asked before a replaced or added exercise reached the server, it would answer for the old one.
+        if outbox.hasPending(for: w.id) { _ = await outbox.drain() }
         if let list = try? await API.shared.get("/api/workouts/\(w.id)/context", as: [TrainEntryContext].self) {
             contexts = Dictionary(list.map { ($0.entryId, $0) }, uniquingKeysWith: { a, _ in a })
             contextLoaded = true
@@ -306,12 +315,16 @@ final class TrainActiveSession {
     /// "Last time" for an exercise: its last session in this routine slot; an exercise added ad hoc uses its
     /// last session anywhere.
     func previousSets(for entry: TrainWorkoutExercise) -> [TrainWorkoutSet] {
-        if let ctx = contexts[entry.id] { return ctx.last?.sets ?? [] }
-        if entry.slotKey != nil && contextLoaded { return [] }
+        if let ctx = context(for: entry) { return ctx.last?.sets ?? [] }
+        if entry.slotKey != nil { return [] }
         return previous[entry.exerciseId]?.sets ?? []
     }
 
-    func context(for entry: TrainWorkoutExercise) -> TrainEntryContext? { contexts[entry.id] }
+    /// Just after a replace the loaded history is still the old exercise's: its weights must not show up or be logged.
+    func context(for entry: TrainWorkoutExercise) -> TrainEntryContext? {
+        guard let ctx = contexts[entry.id], ctx.exerciseId == entry.exerciseId else { return nil }
+        return ctx
+    }
 
     func entry(_ id: String) -> TrainWorkoutExercise? { workout?.exercises.first { $0.id == id } }
 
@@ -446,10 +459,16 @@ final class TrainActiveSession {
     }
 
     func removeSet(entryId: String, setId: String) {
-        guard let entry = entry(entryId) else { return }
+        guard let entry = entry(entryId), let index = entry.sets.firstIndex(where: { $0.id == setId }) else { return }
+        let removed = entry.sets[index]
         deleteSetRemote(setId)
         setSets(entryId: entryId, entry.sets.filter { $0.id != setId })
         TrainHaptics.warning()
+        Toaster.shared.show(CoachL10n.pick("Set deleted", "הסט נמחק"), undo: { [weak self] in
+            guard let self, var sets = self.entry(entryId)?.sets, !sets.contains(where: { $0.id == setId }) else { return }
+            sets.insert(removed, at: min(index, sets.count))
+            self.setSets(entryId: entryId, sets, alwaysSync: [setId])
+        })
     }
 
     /// Replaces unticked warm-ups with a generated ramp (weights in kg), placed before the work sets.
@@ -476,33 +495,47 @@ final class TrainActiveSession {
 
     // MARK: Exercises
 
-    func addExercises(_ exercises: [TrainExercise]) {
-        guard var w = workout else { return }
+    /// Adds exercises with their usual number of sets and rest (from a routine that has them). Returns the first new entry's id.
+    @discardableResult
+    func addExercises(_ exercises: [TrainExercise], usual: [String: TrainTemplateExercise] = [:]) -> String? {
+        guard var w = workout else { return nil }
         let start = w.exercises.count
         let entries = exercises.enumerated().map { i, ex in
-            TrainWorkoutExercise(id: clientId(), exerciseId: ex.id, exerciseName: ex.name, muscleGroup: ex.muscleGroup,
-                                 equipment: ex.equipment, position: start + i, supersetGroup: nil, restSeconds: Self.defaultRest,
-                                 notes: nil, sets: (1...3).map { TrainWorkoutSet.blank($0) }, tracking: ex.trackingKind,
-                                 targetRepsMin: nil, targetRepsMax: nil, targetWeightKg: nil, targetDurationSeconds: nil, slotKey: nil)
+            let known = usual[ex.id]
+            return TrainWorkoutExercise(id: clientId(), exerciseId: ex.id, exerciseName: ex.name, muscleGroup: ex.muscleGroup,
+                                        equipment: ex.equipment, position: start + i, supersetGroup: nil, restSeconds: known?.restSeconds ?? Self.defaultRest,
+                                        notes: nil, sets: (1...max(1, known?.targetSets ?? 3)).map { TrainWorkoutSet.blank($0) }, tracking: ex.trackingKind,
+                                        targetRepsMin: known?.targetRepsMin, targetRepsMax: known?.targetRepsMax, targetWeightKg: nil,
+                                        targetDurationSeconds: nil, slotKey: nil)
         }
         w.exercises.append(contentsOf: entries)
         commit(w)
-        for e in entries {
-            outbox.enqueue("POST", "/api/workouts/\(w.id)/exercises",
-                           TrainAddEntryBody(id: e.id, exerciseId: e.exerciseId, position: e.position, supersetGroup: nil, restSeconds: e.restSeconds),
-                           workoutId: w.id)
-            for s in e.sets { syncSet(s, entryId: e.id) }
-        }
+        for e in entries { sendEntry(e) }
         TrainHaptics.thud()
+        return entries.first?.id
+    }
+
+    /// Adds an entry with its sets to the server's copy (a new one, or a removed one put back).
+    private func sendEntry(_ e: TrainWorkoutExercise) {
+        guard let wid = workout?.id else { return }
+        outbox.enqueue("POST", "/api/workouts/\(wid)/exercises",
+                       TrainAddEntryBody(id: e.id, exerciseId: e.exerciseId, position: e.position, supersetGroup: e.supersetGroup, restSeconds: e.restSeconds,
+                                         notes: e.notes, targetRepsMin: e.targetRepsMin, targetRepsMax: e.targetRepsMax, targetWeightKg: e.targetWeightKg,
+                                         targetDurationSeconds: e.targetDurationSeconds, slotKey: e.slotKey),
+                       workoutId: wid)
+        for s in e.sets { syncSet(s, entryId: e.id) }
     }
 
     func replaceExercise(entryId: String, with ex: TrainExercise) {
-        guard var w = workout, let ei = w.exercises.firstIndex(where: { $0.id == entryId }) else { return }
+        guard var w = workout, let ei = w.exercises.firstIndex(where: { $0.id == entryId }), w.exercises[ei].exerciseId != ex.id else { return }
+        let before = w.exercises[ei]
         w.exercises[ei].exerciseId = ex.id
         w.exercises[ei].exerciseName = ex.name
         w.exercises[ei].muscleGroup = ex.muscleGroup
         w.exercises[ei].equipment = ex.equipment
         w.exercises[ei].tracking = ex.trackingKind
+        // The weight to aim for was the old exercise's.
+        w.exercises[ei].targetWeightKg = nil
         for si in w.exercises[ei].sets.indices {
             w.exercises[ei].sets[si].type = "Working"
             w.exercises[ei].sets[si].weightKg = 0
@@ -516,6 +549,38 @@ final class TrainActiveSession {
         commit(w)
         syncEntry(updated)
         for s in updated.sets { syncSet(s, entryId: entryId) }
+        Toaster.shared.show(CoachL10n.pick("Replaced with \(ex.name)", "התרגיל הוחלף ל־\(ex.name)"), undo: { [weak self] in self?.restoreReplaced(before) })
+    }
+
+    private func restoreReplaced(_ before: TrainWorkoutExercise) {
+        guard var w = workout, let i = w.exercises.firstIndex(where: { $0.id == before.id }) else { return }
+        // Sets added after the swap go; the ones it cleared come back.
+        for s in w.exercises[i].sets where !before.sets.contains(where: { $0.id == s.id }) { deleteSetRemote(s.id) }
+        var back = before
+        back.position = w.exercises[i].position
+        back.supersetGroup = w.exercises[i].supersetGroup
+        w.exercises[i] = back
+        commit(w)
+        syncEntry(back)
+        for s in back.sets { syncSet(s, entryId: back.id) }
+    }
+
+    /// Numbers entries 0..n in list order; returns the ids whose number changed. All of them must reach the server,
+    /// or after a removal its order drifts from the one on screen.
+    static func renumber(_ list: inout [TrainWorkoutExercise]) -> [String] {
+        var moved: [String] = []
+        for k in list.indices where list[k].position != k {
+            list[k].position = k
+            moved.append(list[k].id)
+        }
+        return moved
+    }
+
+    private func commitOrder(_ w: TrainWorkout, except skip: String? = nil) {
+        var w = w
+        let moved = Set(Self.renumber(&w.exercises))
+        commit(w)
+        for e in w.exercises where moved.contains(e.id) && e.id != skip { syncEntry(e) }
     }
 
     func moveExercise(entryId: String, by delta: Int) {
@@ -523,10 +588,7 @@ final class TrainActiveSession {
         let j = i + delta
         guard j >= 0, j < w.exercises.count else { return }
         w.exercises.swapAt(i, j)
-        for k in w.exercises.indices { w.exercises[k].position = k }
-        let changed = [w.exercises[i], w.exercises[j]]
-        commit(w)
-        for e in changed { syncEntry(e) }
+        commitOrder(w)
     }
 
     func toggleSuperset(entryId: String) {
@@ -558,12 +620,23 @@ final class TrainActiveSession {
     }
 
     func removeExercise(entryId: String) {
-        guard var w = workout else { return }
-        w.exercises.removeAll { $0.id == entryId }
-        for k in w.exercises.indices { w.exercises[k].position = k }
-        commit(w)
+        guard var w = workout, let index = w.exercises.firstIndex(where: { $0.id == entryId }) else { return }
+        let removed = w.exercises.remove(at: index)
         outbox.enqueue("DELETE", "/api/workouts/\(w.id)/exercises/\(entryId)", nil, workoutId: w.id)
+        commitOrder(w)
         TrainHaptics.warning()
+        Toaster.shared.show(CoachL10n.pick("\(removed.exerciseName) removed", "התרגיל \(removed.exerciseName) הוסר"),
+                            undo: { [weak self] in self?.putBack(removed, at: index) })
+    }
+
+    private func putBack(_ entry: TrainWorkoutExercise, at index: Int) {
+        guard var w = workout, !w.exercises.contains(where: { $0.id == entry.id }) else { return }
+        let place = min(index, w.exercises.count)
+        var back = entry
+        back.position = place
+        w.exercises.insert(back, at: place)
+        sendEntry(back)
+        commitOrder(w, except: back.id)
     }
 
     func setNotes(entryId: String, _ notes: String) {

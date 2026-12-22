@@ -31,6 +31,9 @@ final class WorkoutDraftStore {
 
     private(set) var drafts: [WorkoutDraft] = []
     private(set) var offline = false
+    /// Saves that went through in the background, by draft id: an open builder picks them up, or it would go on as if
+    /// the workout were never saved.
+    private(set) var synced: [String: CustomWorkoutView] = [:]
     private var syncing: Set<String> = []
     private var retryTask: Task<Void, Never>?
 
@@ -129,7 +132,11 @@ final class WorkoutDraftStore {
 
     private func syncQueued() async {
         for d in drafts where d.queued && !d.conflict && !syncing.contains(d.id) {
-            if case .offline = await sync(d.id) { return }
+            switch await sync(d.id) {
+            case .offline: return
+            case .saved(let view): synced[d.id] = view
+            default: break
+            }
         }
     }
 

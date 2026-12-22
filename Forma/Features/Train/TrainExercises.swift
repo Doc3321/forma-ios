@@ -7,43 +7,59 @@ import SwiftUI
 struct TrainExercisePicker: View {
     let title: LocalizedStringKey
     let multiple: Bool
+    /// Exercises already in the routine or workout: marked, still pickable.
+    var used: Set<String> = []
     let onPick: ([TrainExercise]) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @State private var library = TrainLibrary.shared
     @State private var query = ""
     @State private var muscle: String?
-    @State private var results: [TrainExercise] = []
     @State private var recent: [TrainExercise] = []
     @State private var selected: [TrainExercise] = []
-    @State private var loading = false
-    @State private var error: String?
     @State private var createOpen = false
 
     var body: some View {
+        let found = TrainExerciseSearch.search(library.exercises, query)
+        let filtered = found.filter { muscle == nil || $0.muscleGroup == muscle }
+        let recentRows = query.trimmed.isEmpty && muscle == nil ? recent : []
+        // Listed once: the recent ones aren't repeated below.
+        let rest = recentRows.isEmpty ? filtered : filtered.filter { ex in !recentRows.contains { $0.id == ex.id } }
         NavigationStack {
             List {
-                if let error { ErrorBanner(text: error).listRowBackground(Color.clear) }
-                if query.trimmed.isEmpty && muscle == nil && !recent.isEmpty {
-                    Section("Recent") { ForEach(recent) { row($0) } }
+                muscleChips.trainChipRow()
+                if library.exercises.isEmpty, let error = library.error {
+                    Section {
+                        ErrorBanner(text: error)
+                        Button("Try again") { Task { await library.load() } }
+                    }
+                }
+                if !recentRows.isEmpty {
+                    Section("Recent") { ForEach(recentRows) { row($0) } }
                 }
                 Section {
-                    if loading && results.isEmpty {
+                    if library.exercises.isEmpty && library.error == nil {
                         ProgressView().frame(maxWidth: .infinity)
                     } else if filtered.isEmpty {
-                        Button { createOpen = true } label: {
-                            Label(query.trimmed.isEmpty ? "New exercise" : "Create “\(query.trimmed)”", systemImage: "plus.circle.fill")
+                        if !found.isEmpty {
+                            Button { muscle = nil } label: {
+                                Label { Text(verbatim: "\(CoachL10n.pick("Search all muscle groups", "חיפוש בכל קבוצות השריר")) (\(found.count))") } icon: { Image(systemName: "magnifyingglass") }
+                            }
                         }
-                        .tint(Theme.strength)
+                        createButton
                     } else {
-                        ForEach(filtered) { row($0) }
+                        ForEach(rest) { row($0) }
+                        if !query.trimmed.isEmpty { createButton }
                     }
                 } header: {
                     if query.trimmed.isEmpty && muscle == nil { Text("All exercises") } else { Text("Results") }
                 }
             }
             .listStyle(.insetGrouped)
+            .scrollDismissesKeyboard(.immediately)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search exercises")
-            .safeAreaInset(edge: .top) { muscleChips }
+            .autocorrectionDisabled()
+            .safeAreaInset(edge: .bottom) { if multiple && !selected.isEmpty { addBar } }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -51,30 +67,17 @@ struct TrainExercisePicker: View {
                 ToolbarItem(placement: .primaryAction) {
                     Button { createOpen = true } label: { Image(systemName: "plus") }.accessibilityLabel("New exercise")
                 }
-                if multiple {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button(selected.isEmpty ? "Add" : "Add \(selected.count)") {
-                            onPick(selected)
-                            dismiss()
-                        }
-                        .disabled(selected.isEmpty)
-                        .accessibilityIdentifier("train.picker.add")
-                    }
-                }
             }
-            .task(id: query) {
-                try? await Task.sleep(for: .milliseconds(query.isEmpty ? 0 : 250))
-                if Task.isCancelled { return }
-                await search()
-            }
+            .task { await library.load() }
             .task {
-                recent = (try? await API.shared.get("/api/exercises/recent?limit=10", as: [TrainExercise].self)) ?? []
+                recent = Array(((try? await API.shared.get("/api/exercises/recent?limit=10", as: [TrainExercise].self)) ?? []).prefix(6))
             }
             .sheet(isPresented: $createOpen) {
                 TrainExerciseForm(initialName: query.trimmed, initialMuscle: muscle ?? "Chest") { created in
                     if multiple {
-                        selected.append(created)
-                        results.insert(created, at: 0)
+                        if !selected.contains(where: { $0.id == created.id }) { selected.append(created) }
+                        query = ""
+                        muscle = nil
                     } else {
                         onPick([created])
                         dismiss()
@@ -82,9 +85,34 @@ struct TrainExercisePicker: View {
                 }
             }
         }
+        // A stray swipe down doesn't throw away what was ticked; Cancel does.
+        .interactiveDismissDisabled(!selected.isEmpty)
     }
 
-    private var filtered: [TrainExercise] { results.filter { muscle == nil || $0.muscleGroup == muscle } }
+    private var createButton: some View {
+        Button { createOpen = true } label: {
+            Label(query.trimmed.isEmpty ? "New exercise" : "Create “\(query.trimmed)”", systemImage: "plus.circle.fill")
+        }
+        .tint(Theme.strength)
+    }
+
+    /// The one next step, in reach of the thumb and above the keyboard.
+    private var addBar: some View {
+        Button {
+            onPick(selected)
+            dismiss()
+        } label: {
+            Text(selected.count == 1 ? "Add 1 exercise" : "Add \(selected.count) exercises")
+                .font(.headline)
+                .frame(maxWidth: .infinity, minHeight: 34)
+        }
+        .buttonStyle(.glassProminent)
+        .tint(Theme.strength)
+        .controlSize(.large)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 6)
+        .accessibilityIdentifier("train.picker.add")
+    }
 
     private var muscleChips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -94,10 +122,9 @@ struct TrainExercisePicker: View {
                     TrainChip(text: TrainText.muscle(m), selected: muscle == m) { muscle = muscle == m ? nil : m }
                 }
             }
-            .padding(.horizontal)
+            .padding(.horizontal, 4)
             .padding(.vertical, 6)
         }
-        .background(.bar)
     }
 
     @ViewBuilder
@@ -116,12 +143,23 @@ struct TrainExercisePicker: View {
                 TrainExerciseAvatar(name: ex.name)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(ex.name).foregroundStyle(.primary)
-                    Text("\(TrainText.muscle(ex.muscleGroup)) · \(ex.equipment)").font(.caption).foregroundStyle(.secondary)
+                    HStack(spacing: 4) {
+                        Text("\(TrainText.muscle(ex.muscleGroup)) · \(ex.equipment)").foregroundStyle(.secondary)
+                        if used.contains(ex.id) {
+                            Text(verbatim: "· " + CoachL10n.pick("Already in the list", "כבר ברשימה")).fontWeight(.semibold).foregroundStyle(Theme.strength)
+                        }
+                    }
+                    .font(.caption)
+                    .lineLimit(1)
                 }
                 Spacer()
-                if multiple, let n = selected.firstIndex(where: { $0.id == ex.id }) {
-                    Text("\(n + 1)").font(.caption.weight(.bold)).foregroundStyle(.white)
-                        .frame(width: 24, height: 24).background(Theme.strength, in: .circle)
+                if multiple {
+                    if let n = selected.firstIndex(where: { $0.id == ex.id }) {
+                        Text("\(n + 1)").font(.caption.weight(.bold)).foregroundStyle(.white)
+                            .frame(width: 26, height: 26).background(Theme.strength, in: .circle)
+                    } else {
+                        Circle().strokeBorder(Color.secondary.opacity(0.35), lineWidth: 2).frame(width: 26, height: 26).accessibilityHidden(true)
+                    }
                 }
             }
             .contentShape(.rect)
@@ -129,18 +167,12 @@ struct TrainExercisePicker: View {
         .buttonStyle(.plain)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
+}
 
-    private func search() async {
-        loading = true
-        defer { loading = false }
-        let q = query.trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-        do {
-            results = try await API.shared.get("/api/exercises/?query=\(q)", as: [TrainExercise].self)
-            error = nil
-        } catch is CancellationError {
-        } catch {
-            self.error = error.localizedDescription
-        }
+extension View {
+    /// Filter chips as the list's first row. As a bar under the search field they were drawn beneath it and couldn't be seen.
+    func trainChipRow() -> some View {
+        listRowInsets(EdgeInsets()).listRowBackground(Color.clear).listRowSeparator(.hidden)
     }
 }
 
@@ -229,6 +261,13 @@ struct TrainExerciseForm: View {
     }
 
     private func save() async {
+        guard !busy else { return }
+        // Asked for one that's already theirs: that's the exercise they want.
+        if let existing = TrainLibrary.shared.own(named: name) {
+            onCreated(existing)
+            dismiss()
+            return
+        }
         busy = true
         defer { busy = false }
         do {
@@ -236,6 +275,7 @@ struct TrainExerciseForm: View {
                                              isUnilateral: unilateral, notes: nil, tracking: tracking)
             let created = try await API.shared.post("/api/exercises/", body, as: TrainExercise.self)
             TrainHaptics.success()
+            TrainLibrary.shared.insert(created)
             onCreated(created)
             Refresh.shared.bump()
             dismiss()
@@ -257,11 +297,22 @@ struct TrainExercisesView: View {
     @State private var created: TrainExercise?
 
     var body: some View {
-        let list = (all.value ?? []).filter { ex in
+        let list = TrainExerciseSearch.search(all.value ?? [], query).filter { ex in
             (muscle == nil || ex.muscleGroup == muscle) && (!customOnly || ex.isCustom == true)
-                && (query.trimmed.isEmpty || ex.name.localizedCaseInsensitiveContains(query.trimmed))
         }
         List {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    TrainChip(text: String(localized: "All"), selected: muscle == nil && !customOnly) { muscle = nil; customOnly = false }
+                    TrainChip(text: String(localized: "Custom"), selected: customOnly) { customOnly.toggle() }
+                    ForEach(TrainText.muscleGroups, id: \.self) { m in
+                        TrainChip(text: TrainText.muscle(m), selected: muscle == m) { muscle = muscle == m ? nil : m }
+                    }
+                }
+                .padding(.horizontal, 4)
+                .padding(.vertical, 6)
+            }
+            .trainChipRow()
             if let e = all.error, all.value == nil { ErrorBanner(text: e).listRowBackground(Color.clear) }
             if all.value == nil && all.error == nil {
                 ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
@@ -297,20 +348,6 @@ struct TrainExercisesView: View {
         }
         .listStyle(.insetGrouped)
         .searchable(text: $query, prompt: "Search exercises")
-        .safeAreaInset(edge: .top) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    TrainChip(text: String(localized: "All"), selected: muscle == nil && !customOnly) { muscle = nil; customOnly = false }
-                    TrainChip(text: String(localized: "Custom"), selected: customOnly) { customOnly.toggle() }
-                    ForEach(TrainText.muscleGroups, id: \.self) { m in
-                        TrainChip(text: TrainText.muscle(m), selected: muscle == m) { muscle = muscle == m ? nil : m }
-                    }
-                }
-                .padding(.horizontal)
-                .padding(.vertical, 6)
-            }
-            .background(.bar)
-        }
         .navigationTitle("Exercise library")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
