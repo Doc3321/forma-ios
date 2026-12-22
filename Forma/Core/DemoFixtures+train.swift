@@ -211,6 +211,8 @@ private enum TrainDemo {
             "GET /api/strength/analytics/overview": overview,
             "GET /api/strength/analytics/weekly-volume": weeklyVolume,
             "GET /api/users/me/training-preferences": #"{"progressionIncrementKg":2.5,"progressionSuggestions":true,"askReadiness":false}"#,
+            // The list is asked for with a query; the path then arrives without its last slash.
+            "GET /api/exercises": "[\(exercises.joined(separator: ","))]",
             "GET /api/exercises/": "[\(exercises.joined(separator: ","))]",
             "GET /api/exercises/recent": "[\(exercises.prefix(4).joined(separator: ","))]",
             "GET /api/exercises/previous": "{}",

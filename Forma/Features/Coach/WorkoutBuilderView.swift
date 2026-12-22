@@ -87,6 +87,10 @@ struct WorkoutBuilderView: View {
         .task(id: doc.fingerprint) { await revalidate() }
         .task { await loadServerVersionIfNeeded() }
         .onChange(of: doc.fingerprint) { _, _ in persistDraft() }
+        // Saved offline and sent while this screen stayed open: later edits belong to that saved workout.
+        .onChange(of: drafts.synced[draftId]?.version) { _, _ in
+            if let saved = drafts.synced[draftId] { handle(.saved(saved)) }
+        }
         .sheet(item: $editingStep) { ref in
             WorkoutStepEditor(step: ref.step, sport: doc.sport) { updated in
                 mutateBlock(ref.blockId) { b in
@@ -103,6 +107,7 @@ struct WorkoutBuilderView: View {
             WorkoutLibraryPicker(sport: doc.sport) { step in mutateBlock(ref.id) { $0.steps.append(step) } }
         }
         .runShareSheet($share)
+        .coachFloatingButtonHidden()
         .alert("This workout changed elsewhere", isPresented: $conflict) {
             Button("Keep my version") { Task { await keepMine() } }
             Button("Use the saved version", role: .destructive) { Task { await useServer() } }
@@ -155,7 +160,7 @@ struct WorkoutBuilderView: View {
                     stepRow(step, issues: issuesFor(block: blockIndex, step: stepIndex))
                 }
                 .swipeActions(edge: .trailing) {
-                    Button(role: .destructive) { mutateBlock(block.id) { $0.steps.removeAll { $0.id == step.id } } } label: { Label("Delete", systemImage: "trash") }
+                    Button(role: .destructive) { delete(step, in: block.id) } label: { Label("Delete", systemImage: "trash") }
                     Button { duplicate(step, in: block.id) } label: { Label("Duplicate", systemImage: "plus.square.on.square") }.tint(.indigo)
                 }
                 .contextMenu {
@@ -165,13 +170,13 @@ struct WorkoutBuilderView: View {
                             Button(WorkoutDocBlock.kindTitle(other.kind)) { move(step, from: block.id, to: other.id) }
                         }
                     }
-                    Button(role: .destructive) { mutateBlock(block.id) { $0.steps.removeAll { $0.id == step.id } } } label: { Label("Delete", systemImage: "trash") }
+                    Button(role: .destructive) { delete(step, in: block.id) } label: { Label("Delete", systemImage: "trash") }
                 }
                 .accessibilityAction(named: Text("Duplicate")) { duplicate(step, in: block.id) }
-                .accessibilityAction(named: Text("Delete")) { mutateBlock(block.id) { $0.steps.removeAll { $0.id == step.id } } }
+                .accessibilityAction(named: Text("Delete")) { delete(step, in: block.id) }
             }
             .onMove { from, to in mutateBlock(block.id) { $0.steps.move(fromOffsets: from, toOffset: to) } }
-            .onDelete { offsets in mutateBlock(block.id) { $0.steps.remove(atOffsets: offsets) } }
+            .onDelete { offsets in for step in offsets.compactMap({ block.steps.indices.contains($0) ? block.steps[$0] : nil }) { delete(step, in: block.id) } }
 
             HStack {
                 Button { libraryBlock = BlockRef(id: block.id) } label: { Label("Library", systemImage: "books.vertical") }
@@ -197,7 +202,7 @@ struct WorkoutBuilderView: View {
                     }
                     if blockIndex > 0 { Button { moveBlock(block.id, by: -1) } label: { Label("Move up", systemImage: "arrow.up") } }
                     if blockIndex < doc.blocks.count - 1 { Button { moveBlock(block.id, by: 1) } label: { Label("Move down", systemImage: "arrow.down") } }
-                    Button(role: .destructive) { doc.blocks.removeAll { $0.id == block.id } } label: { Label("Delete block", systemImage: "trash") }
+                    Button(role: .destructive) { deleteBlock(block) } label: { Label("Delete block", systemImage: "trash") }
                 } label: { Image(systemName: "ellipsis.circle").padding(.vertical, 4) }
                 .accessibilityLabel(Text("Actions for \(blockTitle(block))"))
             }
@@ -310,7 +315,7 @@ struct WorkoutBuilderView: View {
             Button { Task { await save() } } label: {
                 if busy { ProgressView() } else { Text("Save") }
             }
-            .disabled(busy || (!dirty && customId != nil) || doc.name.trimmed.isEmpty || doc.stepCount == 0 || hasErrors)
+            .disabled(busy || (!dirty && customId != nil))
             .accessibilityIdentifier("builder.save")
         }
     }
@@ -326,6 +331,25 @@ struct WorkoutBuilderView: View {
         let block = WorkoutDocBlock(kind: kind)
         // Keep the cool-down last.
         if kind != "cooldown", let i = doc.blocks.lastIndex(where: { $0.kind == "cooldown" }) { doc.blocks.insert(block, at: i) } else { doc.blocks.append(block) }
+    }
+
+    private func delete(_ step: WorkoutDocStep, in blockId: String) {
+        guard let index = doc.blocks.first(where: { $0.id == blockId })?.steps.firstIndex(where: { $0.id == step.id }) else { return }
+        mutateBlock(blockId) { $0.steps.remove(at: index) }
+        Toaster.shared.show(CoachL10n.pick("\(step.title) removed", "השלב \(step.title) הוסר"), undo: {
+            mutateBlock(blockId) { b in
+                if !b.steps.contains(where: { $0.id == step.id }) { b.steps.insert(step, at: min(index, b.steps.count)) }
+            }
+        })
+    }
+
+    private func deleteBlock(_ block: WorkoutDocBlock) {
+        guard let index = doc.blocks.firstIndex(where: { $0.id == block.id }) else { return }
+        doc.blocks.remove(at: index)
+        guard !block.steps.isEmpty else { return }
+        Toaster.shared.show(CoachL10n.pick("\(WorkoutDocBlock.kindTitle(block.kind)) block removed", "הבלוק הוסר"), undo: {
+            if !doc.blocks.contains(where: { $0.id == block.id }) { doc.blocks.insert(block, at: min(index, doc.blocks.count)) }
+        })
     }
 
     private func duplicate(_ step: WorkoutDocStep, in blockId: String) {
@@ -410,7 +434,20 @@ struct WorkoutBuilderView: View {
         drafts.upsert(d)
     }
 
+    /// Why it can't be saved yet, said when Save is tapped instead of a greyed-out button.
+    private var missing: String? {
+        if doc.name.trimmed.isEmpty { return CoachL10n.pick("Give the workout a name to save it.", "תנו שם לאימון כדי לשמור אותו.") }
+        if doc.stepCount == 0 { return CoachL10n.pick("Add at least one step to save.", "הוסיפו לפחות שלב אחד כדי לשמור.") }
+        if hasErrors { return CoachL10n.pick("Fix the steps marked in red, then save.", "תקנו את השלבים שמסומנים באדום ואז שמרו.") }
+        return nil
+    }
+
     private func save() async {
+        if let missing {
+            Toaster.shared.show(missing, error: true)
+            return
+        }
+        guard !busy else { return }
         busy = true
         defer { busy = false }
         persistDraft()

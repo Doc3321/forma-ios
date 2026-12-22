@@ -85,13 +85,27 @@ final class Toaster {
     static let shared = Toaster()
     var message: String?
     var isError = false
+    /// What the toast's Undo button does; nil when there's nothing to undo.
+    private(set) var undo: (() -> Void)?
     private var hideTask: Task<Void, Never>?
 
-    func show(_ text: String, error: Bool = false) {
+    func show(_ text: String, error: Bool = false, undo: (() -> Void)? = nil) {
         message = text
         isError = error
+        self.undo = undo
         hideTask?.cancel()
-        hideTask = Task { try? await Task.sleep(for: .seconds(error ? 4 : 2.2)); if !Task.isCancelled { self.message = nil } }
+        hideTask = Task {
+            try? await Task.sleep(for: .seconds(undo != nil ? 6 : error ? 4 : 2.2))
+            if !Task.isCancelled { self.message = nil; self.undo = nil }
+        }
+    }
+
+    func performUndo() {
+        let action = undo
+        hideTask?.cancel()
+        message = nil
+        undo = nil
+        action?()
     }
 
     func run(_ success: String?, _ work: @escaping () async throws -> Void) async {

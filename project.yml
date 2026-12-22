@@ -65,6 +65,16 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.doc3321.forma
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  FormaTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [FormaTests]
+    dependencies:
+      - target: Forma
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.doc3321.forma.tests
+        GENERATE_INFOPLIST_FILE: YES
   FormaUITests:
     type: bundle.ui-testing
     platform: iOS
@@ -80,8 +90,9 @@ schemes:
     build:
       targets:
         Forma: all
+        FormaTests: [test]
         FormaUITests: [test]
     test:
-      targets: [FormaUITests]
+      targets: [FormaTests, FormaUITests]
     archive:
       config: Release

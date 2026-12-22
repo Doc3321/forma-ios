@@ -39,6 +39,9 @@ struct TrainActiveWorkoutView: View {
     @State private var invalidSet: String?
     @State private var shake = 0
     @State private var tipsOpen = false
+    /// For the usual sets and rest of an exercise added mid-workout.
+    @State private var routines = Resource<[TrainTemplate]>("/api/templates/")
+    @State private var scrollTarget: String?
     @AppStorage("train.ghostOpen") private var ghostOpen = false
 
     var body: some View {
@@ -78,6 +81,7 @@ struct TrainActiveWorkoutView: View {
     @ViewBuilder
     private func logger(_ workout: TrainWorkout) -> some View {
         let totals = session.totals
+        ScrollViewReader { proxy in
         List {
             if outbox.offline && !outbox.items.isEmpty {
                 Section {
@@ -132,6 +136,16 @@ struct TrainActiveWorkoutView: View {
         }
         .listStyle(.insetGrouped)
         .listSectionSpacing(.compact)
+        .onChange(of: scrollTarget) { _, id in
+            guard let id else { return }
+            // To the first exercise just added, once the sheet is gone.
+            Task {
+                try? await Task.sleep(for: .milliseconds(450))
+                withAnimation { proxy.scrollTo(id, anchor: .center) }
+                scrollTarget = nil
+            }
+        }
+        }
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(workout.name)
         .navigationBarTitleDisplayMode(.inline)
@@ -157,11 +171,14 @@ struct TrainActiveWorkoutView: View {
         .coachFloatingButtonHidden()
         .safeAreaInset(edge: .bottom) { bottomBar(workout, totals: totals) }
         .task(id: session.exerciseSignature) { await session.loadSupport() }
+        .task { await routines.load() }
         .sheet(isPresented: $pickerOpen) {
-            TrainExercisePicker(title: "Add exercises", multiple: true) { session.addExercises($0) }
+            TrainExercisePicker(title: "Add exercises", multiple: true, used: Set(workout.exercises.map(\.exerciseId))) { picked in
+                scrollTarget = session.addExercises(picked, usual: TrainTargets.byExercise(routines.value ?? []))
+            }
         }
         .sheet(item: $replaceTarget) { ref in
-            TrainExercisePicker(title: "Replace exercise", multiple: false) { picked in
+            TrainExercisePicker(title: "Replace exercise", multiple: false, used: Set(workout.exercises.map(\.exerciseId))) { picked in
                 if let ex = picked.first { session.replaceExercise(entryId: ref.id, with: ex) }
             }
         }
@@ -263,7 +280,7 @@ struct TrainActiveWorkoutView: View {
             }
 
             if prevSets.isEmpty && !started && context?.globalLast == nil {
-                Label("First time — log what feels right.", systemImage: "sparkles")
+                Label("First time. Log what feels right.", systemImage: "sparkles")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
             }
@@ -687,7 +704,12 @@ struct TrainNumberField: View {
             }
             .onAppear { text = shown(value) }
             .onChange(of: value) { _, new in if !focused { text = shown(new) } }
-            .onChange(of: focused) { _, isFocused in text = isFocused ? Self.raw(value) : shown(value) }
+            .onChange(of: focused) { _, isFocused in
+                text = isFocused ? Self.raw(value) : shown(value)
+                guard isFocused else { return }
+                // Typing replaces the number instead of adding digits to it (60 → "65", not "6065").
+                Task { @MainActor in UIApplication.shared.sendAction(#selector(UIResponder.selectAll(_:)), to: nil, from: nil, for: nil) }
+            }
             .onChange(of: text) { old, new in
                 guard focused else { return }
                 let cleaned = new.replacingOccurrences(of: ",", with: ".")
@@ -695,6 +717,8 @@ struct TrainNumberField: View {
                 let valid = cleaned.count <= 7 && cleaned.allSatisfy { allowed.contains($0) } && cleaned.filter({ $0 == "." }).count <= 1
                 guard valid, let number = TrainFormat.parse(cleaned) else { text = old; return }
                 if cleaned != new { text = cleaned }
+                // Emptying a ticked set to type another number: it keeps the old one until there is a new one.
+                if done && (cleaned.isEmpty || cleaned == ".") { return }
                 onCommit(number)
             }
     }
