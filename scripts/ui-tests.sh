@@ -46,7 +46,7 @@ for try in $(seq 1 "$TRIES"); do
   cp "$LOG" "build/xcodebuild-$try.log"
   grep -E "Test Case.*(passed|failed)|error:|\*\* " "$LOG" | cut -c1-300 | tail -40
 
-  if [ "$stalled" = 0 ] && grep -q "\*\* TEST EXECUTE SUCCEEDED \*\*\|\*\* TEST SUCCEEDED \*\*" "$LOG"; then exit 0; fi
+  if [ "$stalled" = 0 ] && grep -q "\*\* TEST EXECUTE SUCCEEDED \*\*\|\*\* TEST SUCCEEDED \*\*" "$LOG"; then xcrun simctl shutdown all; exit 0; fi
   if [ "$stalled" = 1 ]; then
     echo "::warning::Tests did not finish in $LIMIT seconds (run $try); last line: $(tail -1 "$LOG" | cut -c1-200)"
   elif grep -qE "never finished bootstrapping|Failed to get launch progress" "$LOG"; then

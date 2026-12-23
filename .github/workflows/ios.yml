@@ -46,7 +46,10 @@ jobs:
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"; xcrun simctl list devices | grep "$UDID"
       - name: Build and run UI screenshots
         run: bash scripts/ui-tests.sh "${{ steps.sim.outputs.udid }}"
+      # The TestFlight job archives and checks the SDK itself, so an upload doesn't do it twice.
       - name: Release archive (unsigned, never uploaded) + SDK check
+        if: ${{ !inputs.testflight }}
+        timeout-minutes: 25
         run: |
           set -o pipefail
           xcodebuild archive -project Forma.xcodeproj -scheme Forma -configuration Release -destination "generic/platform=iOS" \
