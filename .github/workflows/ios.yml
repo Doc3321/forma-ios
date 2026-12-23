@@ -32,7 +32,7 @@ jobs:
   build:
     name: Build + screenshots (simulator)
     runs-on: xcode-27
-    timeout-minutes: 45
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@v4
       - name: Xcode (pinned) + SDK preflight
@@ -45,25 +45,7 @@ jobs:
           UDID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys;d=json.load(sys.stdin)["devices"];c=[x for k,v in d.items() if "iOS" in k for x in v if x["name"].startswith("iPhone")];c.sort(key=lambda x:("Pro" not in x["name"],x["name"]));print(c[0]["udid"])')
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"; xcrun simctl list devices | grep "$UDID"
       - name: Build and run UI screenshots
-        run: |
-          mkdir -p build
-          set -o pipefail
-          run_tests() {
-            rm -rf build/Tests.xcresult
-            xcodebuild test -project Forma.xcodeproj -scheme Forma -destination "id=${{ steps.sim.outputs.udid }}" \
-              -resultBundlePath build/Tests.xcresult CODE_SIGNING_ALLOWED=NO FORMA_TEAM_ID= 2>&1 | tee build/xcodebuild.log | xcbeautify || true
-          }
-          run_tests
-          # The UI-test runner sometimes crashes while bootstrapping on hosted runners (XCTWaiter stall,
-          # "never finished bootstrapping"), before any test runs. Retry once on that crash only; real failures still fail.
-          if ! grep -q "\*\* TEST SUCCEEDED \*\*" build/xcodebuild.log && grep -q "never finished bootstrapping" build/xcodebuild.log; then
-            echo "::warning::UI-test runner crashed while bootstrapping; retrying once"
-            xcrun simctl shutdown "${{ steps.sim.outputs.udid }}" || true
-            xcrun simctl boot "${{ steps.sim.outputs.udid }}" || true
-            run_tests
-          fi
-          grep -E "error:|\*\* TEST|\*\* BUILD" build/xcodebuild.log | tail -40
-          grep -q "\*\* TEST SUCCEEDED \*\*" build/xcodebuild.log
+        run: bash scripts/ui-tests.sh "${{ steps.sim.outputs.udid }}"
       - name: Release archive (unsigned, never uploaded) + SDK check
         run: |
           set -o pipefail
@@ -82,7 +64,9 @@ jobs:
           name: ios-screenshots
           path: |
             build/shots
-            build/xcodebuild.log
+            build/xcodebuild*.log
+            build/build.log
+            build/stall-*.txt
             build/archive.log
           retention-days: 14
 
