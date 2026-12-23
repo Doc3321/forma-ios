@@ -38,9 +38,11 @@ enum TodayRoute: String, Hashable, Identifiable {
 }
 
 private struct TodayStartWorkout: Encodable {
-    let templateId: String
+    let templateId: String?
     let scheduleEntryId: String?
     let plannedFor: String?
+    let name: String?
+    let coachSessionId: String?
 }
 
 /// Today: one screen, one decision. The session that matters today with a single primary button, quick starts,
@@ -303,13 +305,15 @@ struct TodayView: View {
         case .run: pushed = .run
         case .ride: pushed = .move
         case .gym:
-            guard let template = item.templateId else { pushed = .move; return }
+            let coachSession = item.source == "plan" ? item.sessionId : nil
+            guard item.templateId != nil || coachSession != nil else { pushed = .move; return }
             starting = true
             let schedule = item.source == "schedule" ? item.entryId : nil
             Task {
                 do {
-                    try await API.shared.post("/api/workouts/", TodayStartWorkout(templateId: template, scheduleEntryId: schedule,
-                                                                                  plannedFor: schedule == nil ? nil : item.plannedFor))
+                    try await API.shared.post("/api/workouts/", TodayStartWorkout(templateId: item.templateId, scheduleEntryId: schedule,
+                                                                                  plannedFor: schedule == nil ? nil : item.plannedFor,
+                                                                                  name: item.templateId == nil ? item.name : nil, coachSessionId: coachSession))
                     UINotificationFeedbackGenerator().notificationOccurred(.success)
                     Refresh.shared.bump()
                     pushed = .move

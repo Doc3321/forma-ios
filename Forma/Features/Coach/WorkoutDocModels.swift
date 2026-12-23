@@ -40,6 +40,9 @@ struct WorkoutDose: Codable, Sendable, Hashable {
 
     var kind: Kind {
         if let _ = sets, timeS != nil { return .setsTime }
+        // "2 sets of 15 contacts" (jumps) and "3 sets of 10 shots" are not sets of reps.
+        if let _ = sets, reps == nil, contacts != nil { return .contacts }
+        if let _ = sets, reps == nil, shots != nil { return .shots }
         if let _ = sets { return .setsReps }
         if timeS != nil { return .time }
         if distanceM != nil { return .distance }
@@ -70,8 +73,12 @@ struct WorkoutDose: Codable, Sendable, Hashable {
         case .setsReps: return "\(sets ?? 1)×\(reps ?? 0)"
         case .time: return WorkoutDocFormat.clock(timeS ?? 0)
         case .distance: return WorkoutDocFormat.meters(distanceM ?? 0)
-        case .shots: return String(localized: "\(shots ?? 0) shots")
-        case .contacts: return String(localized: "\(contacts ?? 0) contacts")
+        case .shots:
+            let each = String(localized: "\(shots ?? 0) shots")
+            return sets.map { "\($0)×\(each)" } ?? each
+        case .contacts:
+            let each = String(localized: "\(contacts ?? 0) contacts")
+            return sets.map { "\($0)×\(each)" } ?? each
         case .reps: return String(localized: "\(reps ?? 0) reps")
         case .open: return String(localized: "open")
         }
@@ -84,9 +91,9 @@ struct WorkoutDose: Codable, Sendable, Hashable {
         case .setsTime: return (sets ?? 1) * (timeS ?? 0)
         case .distance: return Int((distanceM ?? 0) * 0.33)
         case .setsReps: return (sets ?? 1) * 60
-        case .shots: return (shots ?? 0) * 6
+        case .shots: return (sets ?? 1) * (shots ?? 0) * 6
         case .reps: return (reps ?? 0) * 4
-        case .contacts: return (contacts ?? 0) * 2
+        case .contacts: return (sets ?? 1) * (contacts ?? 0) * 2
         case .open: return 60
         }
     }
@@ -332,7 +339,8 @@ struct WorkoutDoc: Codable, Sendable, Hashable {
 struct WorkoutEstimate: Codable, Sendable, Hashable {
     var minutes: Double?
     var load: Double?
-    var impact: String?
+    /// Impact load points (the server sends a number, not a level).
+    var impact: Double?
     var contacts: Int?
 }
 

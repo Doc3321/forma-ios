@@ -86,8 +86,8 @@ enum CoachSessionCopy {
         case .setsReps: return "\(d.sets ?? 1)×\(d.reps ?? 0)"
         case .time: return WorkoutDocFormat.clock(d.timeS ?? 0)
         case .distance: return WorkoutDocFormat.meters(d.distanceM ?? 0)
-        case .shots: return L("\(d.shots ?? 0) shots", "\(d.shots ?? 0) זריקות")
-        case .contacts: return L("\(d.contacts ?? 0) contacts", "\(d.contacts ?? 0) נחיתות")
+        case .shots: return (d.sets.map { "\($0)×" } ?? "") + L("\(d.shots ?? 0) shots", "\(d.shots ?? 0) זריקות")
+        case .contacts: return (d.sets.map { "\($0)×" } ?? "") + L("\(d.contacts ?? 0) contacts", "\(d.contacts ?? 0) נחיתות")
         case .reps: return L("\(d.reps ?? 0) reps", "\(d.reps ?? 0) חזרות")
         case .open: return L("open", "פתוח")
         }
@@ -402,6 +402,16 @@ struct CoachSessionDetailSheet: View {
         } else if s.sport == "basketball" {
             NavigationLink { HoopsHomeView() } label: { label }
                 .buttonStyle(.glassProminent).tint(tint).controlSize(.large)
+        } else if s.workout != nil && s.hasServerId && ["strength", "mobility"].contains(s.sport) {
+            // Opens the logger with the session's own exercises.
+            NavigationLink { TrainStartView(request: TrainStartBody(name: s.title, coachSessionId: s.id)) } label: { label }
+                .buttonStyle(.glassProminent).tint(tint).controlSize(.large)
+            if let doc = s.workout {
+                Button { editing = CoachDocBox(doc: doc) } label: {
+                    Label(L("Open in builder", "פתיחה בבונה"), systemImage: "slider.horizontal.3").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+            }
         } else if s.workout != nil && s.hasServerId {
             Button { startDoc() } label: { label }
                 .buttonStyle(.glassProminent).tint(tint).controlSize(.large)

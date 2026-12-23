@@ -470,7 +470,8 @@ struct TrainPlanItemView: View {
             NavigationLink {
                 TrainStartView(request: TrainStartBody(templateId: item.templateId, name: item.templateId == nil ? item.name : nil,
                                                        scheduleEntryId: item.source == "schedule" ? item.entryId : nil,
-                                                       plannedFor: item.source == "schedule" ? item.plannedFor : nil))
+                                                       plannedFor: item.source == "schedule" ? item.plannedFor : nil,
+                                                       coachSessionId: item.source == "plan" ? item.sessionId : nil))
             } label: { primaryLabel("Start", "play.fill") }
         }
     }

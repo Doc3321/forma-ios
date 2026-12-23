@@ -285,6 +285,8 @@ struct TrainStartBody: Encodable, Sendable {
     var name: String?
     var scheduleEntryId: String?
     var plannedFor: String?
+    /// A planned coach session: the server opens it with its exercises.
+    var coachSessionId: String?
 }
 
 @MainActor

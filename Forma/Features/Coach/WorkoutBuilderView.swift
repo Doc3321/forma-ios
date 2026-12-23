@@ -242,7 +242,7 @@ struct WorkoutBuilderView: View {
                 HStack {
                     metric(e.minutes.map { "\(Int($0.rounded()))" } ?? "–", String(localized: "min"))
                     metric(e.load.map { "\(Int($0.rounded()))" } ?? "–", String(localized: "load"))
-                    metric(e.impact.map(WorkoutLibraryPicker.tagTitle) ?? "–", String(localized: "impact"))
+                    metric(e.impact.map { "\(Int($0.rounded()))" } ?? "–", String(localized: "impact"))
                     if let c = e.contacts, c > 0 { metric("\(c)", String(localized: "contacts")) }
                 }
             }

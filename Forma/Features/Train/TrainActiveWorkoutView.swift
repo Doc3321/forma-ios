@@ -25,6 +25,8 @@ struct TrainActiveWorkoutView: View {
 
     @State private var loading = true
     @State private var finished: TrainFinished?
+    /// The bar makes room for the set being typed.
+    @State private var keyboardUp = false
     @State private var pickerOpen = false
     @State private var replaceTarget: TrainEntryRef?
     @State private var menuEntry: TrainEntryRef?
@@ -169,7 +171,9 @@ struct TrainActiveWorkoutView: View {
             }
         }
         .coachFloatingButtonHidden()
-        .safeAreaInset(edge: .bottom) { bottomBar(workout, totals: totals) }
+        .safeAreaInset(edge: .bottom) { if !keyboardUp { bottomBar(workout, totals: totals) } }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
         .task(id: session.exerciseSignature) { await session.loadSupport() }
         .task { await routines.load() }
         .sheet(isPresented: $pickerOpen) {
@@ -401,7 +405,7 @@ struct TrainActiveWorkoutView: View {
                         }
                         Spacer(minLength: 0)
                         Button { finishOpen = true } label: {
-                            Text("Finish").font(.headline).padding(.horizontal, 6)
+                            Text("Finish").font(.headline).lineLimit(1).fixedSize().padding(.horizontal, 6)
                         }
                         .buttonStyle(.glassProminent)
                         .tint(Theme.strength)
@@ -497,6 +501,9 @@ private struct TrainEntryHeader: View {
         var parts = [TrainText.muscle(entry.muscleGroup)]
         if entry.trackingKind == "Duration" {
             if let d = entry.targetDurationSeconds { parts.append(Durations.clock(Double(d))) }
+        } else if let d = entry.targetDurationSeconds, d > 0, (entry.targetRepsMax ?? 1) <= 1 {
+            // A hold planned in seconds on an exercise that logs reps: the time is the target, not "1 reps".
+            parts.append(Durations.clock(Double(d)))
         } else if let lo = entry.targetRepsMin, let hi = entry.targetRepsMax {
             var target = lo == hi ? "\(lo) reps" : "\(lo)–\(hi) reps"
             if let kg = entry.targetWeightKg, kg > 0 { target += " @ \(TrainFormat.weightUnit(kg))" }
