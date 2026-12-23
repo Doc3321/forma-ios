@@ -50,7 +50,10 @@ def token() -> str:
     return f"{head}.{body}.{b64url(der_to_raw(der))}"
 
 
-def api(method: str, path: str, body=None):
+NOT_YET = object()
+
+
+def api(method: str, path: str, body=None, not_found_ok=False):
     data = json.dumps(body).encode() if body is not None else None
     headers = {"Authorization": f"Bearer {token()}"}
     if data is not None:
@@ -62,6 +65,8 @@ def api(method: str, path: str, body=None):
             return json.loads(raw) if raw else None
     except urllib.error.HTTPError as e:
         detail = e.read().decode(errors="replace")
+        if e.code == 404 and not_found_ok:
+            return NOT_YET
         raise SystemExit(f"ASC API {method} {path} failed: {e.code} {detail}")
 
 
@@ -107,6 +112,18 @@ def internal_groups(app: str):
     return groups
 
 
+def attach(group: str, build: str, name: str):
+    """A build that was just processed can be unknown to the groups for a few minutes (404)."""
+    for _ in range(15):
+        done = api("POST", f"/betaGroups/{group}/relationships/builds",
+                   {"data": [{"type": "builds", "id": build}]}, not_found_ok=True)
+        if done is not NOT_YET:
+            return
+        print(f"\"{name}\" doesn't know the build yet, waiting…")
+        time.sleep(POLL_EVERY)
+    raise SystemExit(f"\"{name}\" still doesn't know the build; run the distribute workflow later.")
+
+
 def main():
     if len(sys.argv) != 4 or sys.argv[1] != "distribute":
         raise SystemExit("usage: asc-distribute.py distribute <bundleId> <buildNumber>")
@@ -123,8 +140,7 @@ def main():
 
     for g in groups:
         name = g["attributes"].get("name", g["id"])
-        api("POST", f"/betaGroups/{g['id']}/relationships/builds",
-            {"data": [{"type": "builds", "id": build}]})
+        attach(g["id"], build, name)
         print(f"attached build {version} to internal group \"{name}\"")
     print(f"OK: build {version} distributed to {len(groups)} internal group(s).")
 
