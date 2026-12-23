@@ -103,7 +103,7 @@ def wait_for_build(app: str, version: str) -> str:
 
 def internal_groups(app: str):
     groups, path = [], (f"/betaGroups?filter[app]={app}&filter[isInternalGroup]=true"
-                        "&fields[betaGroups]=name,isInternalGroup&limit=200")
+                        "&fields[betaGroups]=name,isInternalGroup,hasAccessToAllBuilds&limit=200")
     while path:
         page = api("GET", path)
         groups += page["data"]
@@ -140,6 +140,10 @@ def main():
 
     for g in groups:
         name = g["attributes"].get("name", g["id"])
+        if g["attributes"].get("hasAccessToAllBuilds"):
+            # Apple refuses to attach a build to such a group (422): it gets every build by itself.
+            print(f"internal group \"{name}\" gets every build automatically")
+            continue
         attach(g["id"], build, name)
         print(f"attached build {version} to internal group \"{name}\"")
     print(f"OK: build {version} distributed to {len(groups)} internal group(s).")
